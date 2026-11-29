@@ -25,7 +25,7 @@ Registry: `src/configs/models.yaml`.
 | **E1** | MLP tendency (1 hidden layer × 8, SiLU) + RK4, 10 F1 training trajectories, 10k steps (`e1_d10w8d1`) | F1 | 0.170 | 0.97 ± 0.88 | 0.250 | 1.73 ± 1.30 |
 | **E2** | same setting, teacher F2 (`e2_d10w8d1`) | F2 | 0.167 | 0.86 ± 1.01 | 1.123 | 4.34 ± 1.56 |
 | **E1b** | MLP tendency (1 hidden layer × 6, SiLU) + RK4, 1 F1 training trajectory, 5k steps (`e1_d1w6d1s5000`) | F1 | 0.442 | 2.45 ± 1.41 | 0.480 | 2.36 ± 1.28 |
-| **E2b** | same setting, teacher F2 (`e2_d1w6d1s5000`) | F2 | 0.695 | 3.58 ± 1.74 | 1.302 | 4.23 ± 1.51 |
+| **E2b** | same, teacher F2, 8k steps (`e2_d1w6d1s8000`) | F2 | 0.437 | 2.21 ± 1.45 | 1.192 | 4.20 ± 1.58 |
 
 m = RMS error accumulated over one observation interval (20 steps) from the true state; w = RMS error over the 1.6-TU
 window from the true x₀ (mean ± std over cases); both / σ_o (σ_o = 2), 200 test cases. Ref = the model's own
@@ -36,14 +36,13 @@ Selection: ε and the good-emulator setting were pre-registered on the m7 screen
 good emulators ≈ F1), so the mild physical step and the good-emulator step are of similar size. The bad emulators
 target m ≈ 0.45 σ_o or w ≈ 3 σ_o vs the teacher (about 3× the good ones).
 
-All models except E2b keep the butterfly attractor; F2 (and E2) has a visibly larger one. E2b collapses onto a
-small loop on one wing.
+All models keep the butterfly attractor; F2 (and E2, E2b) has a visibly larger one.
 
 ![Attractors](docs/figures/models_attractor.png)
 
 **Same initial condition (a)** and **two initial conditions 10⁻³ apart (b).** From the same state, the models leave
 the truth inside or just after the 1.6-TU assimilation window. Two nearby states separate at an exponential rate of
-λ ≈ 0.89 /TU for L1, F1, E1 and ≈ 1.00 /TU for F2, E2; the bad emulators are slower (E1b 0.78, E2b 0.68 /TU).
+λ ≈ 0.89 /TU for L1, F1, E1 and ≈ 1.00 /TU for F2, E2, E2b; E1b is slower (0.78 /TU).
 
 ![Same IC and two ICs](docs/figures/models_behaviour.png)
 
@@ -51,7 +50,7 @@ the truth inside or just after the 1.6-TU assimilation window. Two nearby states
 
 Truth-free ensemble: members = M^τ(x_true(t₀ − τ) + ε), ε ~ N(0, 2 I), τ = 0.5 TU; error = member − the model's own
 unperturbed forecast. (a) 200 windows × 10 members, (b) one window × 1000 members. The imperfect models grow
-errors like the truth and saturate after ~3–4 TU, except E2b, which stays below saturation. Shaded: the 1.6-TU assimilation window; the σ_o line is the
+errors like the truth and saturate after ~3–4 TU. Shaded: the 1.6-TU assimilation window; the σ_o line is the
 m7 perturbation level (σ² = 2).
 
 ![Ensemble error growth](docs/figures/models_error_growth.png)
@@ -78,7 +77,7 @@ inside J differ.
 | A2 | F1 / F2 | F1 / F2 | E1, E1b / E2, E2b | emulator approximation alone |
 | B | L1 | L1 | E1, E2, E1b, E2b | approximation + misspecification |
 
-E1 / E2 = good emulators (E1g / E2g); E1b / E2b = bad emulators (1 training IC, MLP 1 × 6, 5000 training steps, `e*_d1w6d1s5000`), same
+E1 / E2 = good emulators (E1g / E2g); E1b / E2b = bad emulators (1 training IC, MLP 1 × 6; 5000 training steps for E1b, `e1_d1w6d1s5000`, 8000 for E2b, `e2_d1w6d1s8000`), same
 configuration (shared first guess and B, χ²-tuned Q, E1 / E2 learning rates).
 
 **The scheme on one case** (truth L1, strong, L-BFGS, full obs, validation case 4). Each model assimilates the same
@@ -100,13 +99,13 @@ run yet.
 | B | L1 | E1 | 2.55 ± 0.98 | 2.38 ± 0.86 | 2.41 ± 1.5 | 2.17 ± 1.5 | 22 |
 | B | L1 | E2 | 6.06 ± 3.3 | 2.43 ± 0.63 | 9.28 ± 5.8 | 5.49 ± 2.2 | 26 |
 | B | L1 | E1b | 3.22 ± 1.2 | 2.68 ± 0.84 | 3.15 ± 1.5 | 2.27 ± 1.3 | 23 |
-| B | L1 | E2b | 5.99 ± 3.2 | 2.77 ± 0.87 | 6.94 ± 4.3 | 5.66 ± 4.1 | 32 |
+| B | L1 | E2b | 6.71 ± 3.5 | 2.63 ± 0.78 | 8.37 ± 5.2 | 7.21 ± 3.5 | 22 |
 | ref | F1 | F1 | 1.51 ± 0.68 | — | 3.31 ± 4.6 | — | 21 |
 | A2 | F1 | E1 | 1.65 ± 0.74 | 1.57 ± 0.77 | 5.24 ± 6.8 | 4.94 ± 6.6 | 21 |
 | A2 | F1 | E1b | 2.64 ± 0.76 | 2.00 ± 0.55 | 7.07 ± 6.5 | 4.88 ± 5.2 | 27 |
 | ref | F2 | F2 | 1.43 ± 0.70 | — | 4.73 ± 6.2 | — | 27 |
 | A2 | F2 | E2 | 1.45 ± 0.70 | 1.61 ± 0.62 | 5.46 ± 6.1 | 5.79 ± 6.8 | 28 |
-| A2 | F2 | E2b | 4.31 ± 2.3 | 2.27 ± 1.1 | 7.59 ± 6.0 | 16.5 ± 5.8 | 27 |
+| A2 | F2 | E2b | 2.02 ± 1.6 | 2.21 ± 1.2 | 7.32 ± 7.9 | 9.26 ± 9.8 | 29 |
 
 IC error = |x_a(0) − x_true(0)|; forecasts are run with the estimation model. All tables (all optimizers, x-only,
 paired Δ): `tmp/results/m8r/rect_smoke.md` in the m8 worktree.
