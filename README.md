@@ -40,20 +40,61 @@ All models keep the butterfly attractor; F2 (and E2, E2b) has a visibly larger o
 
 ![Attractors](docs/figures/models_attractor.png)
 
-**Same initial condition (a)** and **two initial conditions 10⁻³ apart (b).** From the same state, the models leave
-the truth inside or just after the 1.6-TU assimilation window. Two nearby states separate at an exponential rate of
-λ ≈ 0.89 /TU for L1, F1, E1 and ≈ 1.00 /TU for F2, E2, E2b; E1b is slower (0.78 /TU).
+Panels below are laid out as the rectangle: columns physics | good emulator | bad emulator, rows L1 | F1 family
+(F1, E1, E1b) | F2 family (F2, E2, E2b).
 
-![Same IC and two ICs](docs/figures/models_behaviour.png)
+**Same initial condition.** x(t) of every model from the true state of test case 0; grey: L1 (truth), light line:
+the emulator's teacher F. From the same state, the models leave the truth inside or just after the 1.6-TU
+assimilation window.
+
+![Same IC](docs/figures/models_same_ic.png)
+
+**Two initial conditions 10⁻³ apart.** One example per test case (no statistics): each model is run from x₀ and from
+x₀ + 10⁻³ (1, 1, 1)/√3. Top: x component of both runs (solid / dashed); strip: 3-D distance |x(t) − x'(t)| (log),
+grey: L1. Test cases 0 and 1.
+
+![Two ICs, test case 0](docs/figures/models_twin_ic_case0.png)
+
+![Two ICs, test case 1](docs/figures/models_twin_ic_case1.png)
 
 ## 2. Error growth (branches `m7-model-rectangle`, `m8-classic-4dv`)
 
-Truth-free ensemble: members = M^τ(x_true(t₀ − τ) + ε), ε ~ N(0, 2 I), τ = 0.5 TU; error = member − the model's own
-unperturbed forecast. (a) 200 windows × 10 members, (b) one window × 1000 members. The imperfect models grow
-errors like the truth and saturate after ~3–4 TU. Shaded: the 1.6-TU assimilation window; the σ_o line is the
-m7 perturbation level (σ² = 2).
+Ensemble centred on the true past state: members = M^τ(x_true(t₀ − τ) + ε), ε ~ N(0, 2 I), τ = 0.5 TU; error =
+member − the model's own unperturbed forecast M^τ(x_true(t₀ − τ)) (the truth is not the reference of the error, but
+it is the centre of the ensemble). (a) 200 windows × 10 members, median per model. (b) one window (test case 0) ×
+2000 members on the rectangle grid; fine lines = members, bold = median of the panel model, dashed = L1 median. The
+imperfect models grow errors like the truth and saturate after ~3–4 TU. Shaded: the 1.6-TU assimilation window; the
+σ_o line is the m7 perturbation level (σ² = 2).
 
 ![Ensemble error growth](docs/figures/models_error_growth.png)
+
+**Decorrelation and the assimilation window.** Same runs as above (d = member − own control). Two measures of how
+long a member keeps the memory of its control:
+
+- distance-based, per run: ρ(t) = 1 − |d(t)|² / (2 Σ_v σ_v²), σ_v² = L1 climatological variance (1 = member equals
+  control, 0 = two independent climate states; ρ = 0.5 ⇔ RMS error = saturation / √2);
+- Pearson across runs: ρ_P(t) = Σ_v Cov(member_v, control_v) / √(Σ_v Var member_v · Σ_v Var control_v), with a 95 %
+  window-bootstrap CI.
+
+Decorrelation time T_dec = first lead with ρ < 0.5.
+
+| model | T_dec, 200 windows: median [5 %, 95 %] | T_dec, one window (case 0): median [5 %, 95 %] | Pearson T_dec [95 % CI] |
+|---|---|---|---|
+| L1 | 1.15 [0.00, 4.75] | 2.06 [0.71, 3.07] | 0.74 [0.67, 0.87] |
+| F1 | 1.12 [0.00, 4.65] | 2.55 [0.70, 4.33] | 0.75 [0.66, 1.16] |
+| F2 | 1.01 [0.00, 4.56] | 4.10 [1.72, 5.49] | 0.63 [0.57, 1.07] |
+| E1 | 1.06 [0.00, 4.79] | 2.40 [0.62, 4.10] | 0.70 [0.64, 0.80] |
+| E2 | 0.98 [0.00, 4.26] | 4.46 [1.61, 6.33] | 0.62 [0.56, 1.05] |
+| E1b | 0.95 [0.00, 4.69] | 2.28 [0.58, 3.99] | 0.64 [0.61, 0.68] |
+| E2b | 0.89 [0.00, 3.72] | 3.04 [1.02, 4.64] | 0.58 [0.54, 0.79] |
+
+Times in TU. **Window choice:** for every model, the median per-run decorrelation time over the 200 windows
+(0.89–1.15 TU) and the Pearson decorrelation time (0.58–0.75 TU) are shorter than the 1.6-TU window (dotted line in
+(c)). An error inside the window therefore does not stay a small linear perturbation: it loses half its memory of the
+control before the end of the window, so the window spans the nonlinear regime in which the models differ. The one
+window of case 0 decorrelates later (2.1–4.5 TU) and shows the spread between windows.
+
+![Decorrelation](docs/figures/models_decorr.png)
 
 ## 3. 4D-Var on the model rectangle (branch `m8-classic-4dv`, experiment M8-R)
 
@@ -147,7 +188,9 @@ docs/figures/          figures of this README
 ```
 
 Environment: conda env `oceanai` (`environment.yaml`). Outputs go to `tmp/` (git-ignored).
-Reproduce the model figure: `python src/fig_readme_models.py --data-root <worktree with tmp/data, tmp/emulators>`.
+Reproduce the model figures: `python src/fig_readme_models.py --data-root <worktree with tmp/data, tmp/emulators>` (m8: 1.6-TU window data)
+(same IC, two ICs) and `python src/fig_models.py --data-root <same worktree> --n-fixed 2000 --window-tu 1.6` (error growth and decorrelation,
+`tmp/figs/fig_models_{growth,decorr}.png`).
 
 ## License
 

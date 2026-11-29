@@ -3,11 +3,13 @@ Paper figures of the model rectangle (pilot 2026-11-24): L1 (truth), F1 / F2 (fa
 
     fig_models_attractor   long free run of every model from the same state (x-z projection, the "butterfly");
                            F / E panels laid out as the rectangle (F1 E1 / F2 E2), L1 attractor underlaid in grey
-    fig_models_growth      truth-free ensemble error growth (log scale), (a) many windows, (b) one fixed window
+    fig_models_growth      ensemble error growth (log scale), (a) many windows (medians), (b) one fixed window, every
+                           member as a fine line, models on the rectangle grid (src/fig_readme_models.py)
     fig_models_decorr      temporal decorrelation member <-> own control: (a) rho(t), (b) decorrelation time vs the
                            assimilation window
 
-Ensemble members follow src/ensemble_models.py (pilot-approved definition, truth never used in the forecast):
+Ensemble members follow src/ensemble_models.py (pilot-approved definition). The ensemble is centred on the true past
+state x_true(t0 - tau); the error is measured against the model's own unperturbed control, not against the truth:
     member(t0) = M^tau( x_true(t0 - tau) + eps ),  eps ~ N(0, s2 I);   control(t0) = M^tau( x_true(t0 - tau) )
     d(t) = member(t) - control(t) propagated by the SAME model; e = RMS over (x, y, z) of d;
     T_dec = first lead with rho < rho_thr.
@@ -119,11 +121,12 @@ def ensemble(step, base, noise, tau, horizon, var_clim, boot=None):
 
 def compute(a):
     reg = load_registry()
-    steps = {m: build_model(m, reg, str(ROOT / "tmp/emulators"))[0] for m in MODELS}
-    ds = xr.load_dataset(ROOT / "tmp/data/l63v2_test_seed42.nc")
+    src = Path(a.data_root) if a.data_root else ROOT                # inputs (tmp/data, tmp/emulators); outputs: ROOT
+    steps = {m: build_model(m, reg, str(src / "tmp/emulators"))[0] for m in MODELS}
+    ds = xr.load_dataset(src / "tmp/data/l63v2_test_seed42.nc")
     dt = float(ds.attrs["dt"])
     past = torch.tensor(ds.x_true_past.values)                  # lag index = steps before t0
-    var_clim = torch.tensor(xr.load_dataset(ROOT / "tmp/data/l63v2_train_seed42.nc").x_true.values).reshape(-1, 3).var(0)
+    var_clim = torch.tensor(xr.load_dataset(src / "tmp/data/l63v2_train_seed42.nc").x_true.values).reshape(-1, 3).var(0)
     n_win = past.shape[0]
     g = torch.Generator().manual_seed(a.seed)
     noise_w = torch.randn(n_win * a.members, 3, generator=g) * np.sqrt(a.s2)
@@ -176,10 +179,11 @@ def panel_label(ax, s, x=-0.02, y=1.02):
     ax.text(x, y, s, transform=ax.transAxes, fontsize=9, fontweight="bold", va="bottom", ha="right", color=INK)
 
 
-def window_band(ax):
+def window_band(ax, label=True):
     ax.axvspan(0, WINDOW_TU, color=GRID, alpha=0.7, lw=0, zorder=0)
-    ax.text(WINDOW_TU + 0.08, 0.02, "DA window", transform=ax.get_xaxis_transform(), fontsize=6, color=MUTED,
-            ha="left", va="bottom")
+    if label:
+        ax.text(WINDOW_TU + 0.08, 0.02, "DA window", transform=ax.get_xaxis_transform(), fontsize=6, color=MUTED,
+                ha="left", va="bottom")
 
 
 def fig_attractor(r, plt):
@@ -236,27 +240,63 @@ def stats_band(ax, t, a, m, label=True):
 
 
 def fig_growth(r, plt, cfg):
+    """(a) windows study: medians (+ L1 25-75 %); (b) fixed window: every member as a fine line, rectangle grid."""
+    from matplotlib.collections import LineCollection
+    import matplotlib.patheffects as pe
+    from matplotlib.lines import Line2D
+    from fig_readme_models import rect_axes
     t = np.arange(r["l1_e_win"].shape[1]) * float(r["dt"])
     sat = np.sqrt(2 * r["var_clim"].mean())                     # RMS distance of two independent climate states
-    fig, axs = plt.subplots(1, 2, figsize=(W2, 2.7), sharey=True)
-    for ax, key, title in ((axs[0], "win", f"(a) {cfg['n_win']} windows × {cfg['members']} members"),
-                           (axs[1], "fix", f"(b) one window, {cfg['n_fixed']} members")):
-        window_band(ax)
-        for m in MODELS:
-            stats_band(ax, t, r[f"{m}_e_{key}"], m)
+    ylim = (0.5, sat * 2.5)
+
+    def refs(ax, labels):
         ax.axhline(sat, color=MUTED, lw=0.7, ls="-.")
-        ax.text(WINDOW_TU + 0.1, sat * 1.08, "saturation", fontsize=6, color=MUTED, ha="left", va="bottom")
         ax.axhline(SIGMA_O, color=MUTED, lw=0.7, ls=":")
-        ax.text(t[-1], SIGMA_O * 1.08, "σ$_o$", fontsize=7, color=MUTED, ha="right", va="bottom")
-        ax.set(yscale="log", xlim=(0, t[-1]), xlabel="lead time [TU]")
-        ax.set_title(title, loc="left")
-    axs[0].set_ylabel("ensemble error |member − own control| (RMS)")
-    axs[0].set_ylim(0.5, sat * 2.5)
-    h, lab = axs[0].get_legend_handles_labels()
-    fig.tight_layout()
-    fig.legend(h, lab, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=len(h), handlelength=2.2, columnspacing=1.2)
-    fig.text(0.5, -0.1, "line: median; grey band: L1 25–75 %; error measured against each model's own unperturbed forecast "
-             "(no truth)", fontsize=6, color=MUTED, ha="center")
+        if labels:
+            ax.text(WINDOW_TU + 0.1, sat * 1.08, "saturation", fontsize=6, color=MUTED, ha="left", va="bottom")
+            ax.text(t[-1], SIGMA_O * 1.08, "σ$_o$", fontsize=7, color=MUTED, ha="right", va="bottom")
+
+    fig = plt.figure(figsize=(W2, 8.2))
+    gs = fig.add_gridspec(2, 1, height_ratios=[1, 2.3], hspace=0.28)
+    ax = fig.add_subplot(gs[0])
+    window_band(ax)
+    for m in MODELS:
+        stats_band(ax, t, r[f"{m}_e_win"], m)
+    refs(ax, True)
+    ax.set(yscale="log", xlim=(0, t[-1]), ylim=ylim, xlabel="lead time [TU]",
+           ylabel="|member − own control| (RMS)")
+    ax.set_title(f"(a) {cfg['n_win']} windows × {cfg['members']} members: median per model, grey band L1 25–75 %",
+                 loc="left")
+    ax.legend(loc="lower right", ncol=4, fontsize=6.5, handlelength=2.2, columnspacing=1.0)
+
+    axes, free = rect_axes(fig, gs[1], hspace=0.3)
+    med_l1 = np.median(r["l1_e_fix"], 0)
+    for m, ax in axes.items():
+        e = r[f"{m}_e_fix"]
+        window_band(ax, label=m == "l1")
+        seg = np.stack([np.broadcast_to(t, e.shape), e], -1)
+        ax.add_collection(LineCollection(seg, colors=COL[m], linewidths=0.2, alpha=0.008, rasterized=True, zorder=1))
+        halo = [pe.withStroke(linewidth=2.2, foreground="white")]
+        if m != "l1":
+            ax.plot(t, med_l1, color=INK, lw=0.8, ls=(0, (3, 1.5)), zorder=3, path_effects=halo)
+        ax.plot(t, np.median(e, 0), color=INK, lw=1.1, zorder=4, path_effects=halo)
+        refs(ax, False)
+    a0 = axes["l1"]
+    a0.set(yscale="log", xlim=(0, t[-1]), ylim=ylim)
+    for m in ("l1", "f1", "f2"):
+        axes[m].set_ylabel("|member − own control|")
+    for m in ("f2", "e2", "e2b"):
+        axes[m].set_xlabel("lead time [TU]")
+    a0.set_title(f"(b) one window (test case {cfg['case']}), {cfg['n_fixed']} members", loc="left", x=0.0)
+    handles = [Line2D([], [], color=MUTED, lw=0.4, alpha=0.5, label=f"one member ({cfg['n_fixed']} per panel)"),
+               Line2D([], [], color=INK, lw=1.1, label="median of the panel model"),
+               Line2D([], [], color=INK, lw=0.8, ls=(0, (3, 1.5)), label="median of L1"),
+               Line2D([], [], color=MUTED, lw=0.7, ls="-.", label="saturation"),
+               Line2D([], [], color=MUTED, lw=0.7, ls=":", label="σ$_o$")]
+    free[0].legend(handles=handles, loc="center left", fontsize=7)
+    free[1].text(0.0, 0.5, "members: M$^τ$(x$_{true}$(t$_0$ − τ) + ε), ε ~ N(0, 2 I), τ = 0.5 TU\n"
+                 "error vs the model's own unperturbed forecast\n(ensemble centred on the true past state)",
+                 transform=free[1].transAxes, fontsize=6.5, color=MUTED, va="center")
     save(fig, "fig_models_growth")
     plt.close(fig)
 
@@ -353,7 +393,7 @@ def main():
     ap.add_argument("--s2", type=float, default=2.0)
     ap.add_argument("--horizon", type=int, default=1000, help="lead steps after t0 (10 TU)")
     ap.add_argument("--members", type=int, default=10, help="noise draws per test window (windows study)")
-    ap.add_argument("--n-fixed", type=int, default=1000, help="noise draws in the fixed-window study")
+    ap.add_argument("--n-fixed", type=int, default=2000, help="noise draws in the fixed-window study")
     ap.add_argument("--case", type=int, default=0)
     ap.add_argument("--spinup", type=int, default=1000, help="attractor run: discarded steps")
     ap.add_argument("--attr-steps", type=int, default=10000, help="attractor run: plotted steps (100 TU)")
@@ -361,6 +401,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--n-boot", type=int, default=1000, help="window bootstrap resamples for the Pearson CI")
     ap.add_argument("--window-tu", type=float, default=0.6, help="assimilation window drawn in the figures [TU]")
+    ap.add_argument("--data-root", default=None, help="worktree with tmp/data, tmp/emulators (default: this one)")
     ap.add_argument("--plot-only", action="store_true")
     a = ap.parse_args()
     global WINDOW_TU
