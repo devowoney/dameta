@@ -167,3 +167,14 @@
   with lr-0.3 teacher (strong/full 32 worse). Findings appended.
 - 2026-11-18: Branch memory of m3-emulator v2 and m4-meta-b folded into shared files (both merged by pilot;
   m5-meta-grid not folded: work continues on that branch).
+- 2026-11-29: Pilot asked for the cost-geometry check of M8-R on the 10-case smoke only (no 200-case run), on main.
+  Worktree .claude/worktrees/m8-geom (branch worktree-m8-geom from main 796d856; uncommitted: git is the pilot's).
+  New src/geom_rect_4dv.py (post-hoc on the m8 worktree's smoke records, L-BFGS full obs; weak = reduced cost
+  J(x0) = min_eta J with eta by batched Levenberg-Marquardt Newton, Hessian = Schur complement): (a) minimum shift in
+  the reference-analysis metric, truth penalty, misfit; (b) Hessian floor-free H_dyn = H - B^-1 - R^-1 (lambda_min(H)
+  ~ 0.34 for every model is the t0-obs + B floor), affine-invariant Hessian distance D to the perfect-model Hessian,
+  valley rotation, model-vs-point split, Gauss-Newton nonlinearity; (c) non-convex volume over a fixed B-ball
+  (200 points / case, same for every model of a truth), 32-start Newton multistart, quadraticity rho along
+  x_a -> x_true / x_b. src/fig_geom_rect_4dv.py: one dashboard (hardness + a/b/c) + median table.
+  Jobs 85166-85171 (src/scripts/lists/m8r_geom_smoke.txt); outputs tmp/results/m8r_geom/smoke/,
+  tmp/figs/m8r_geom_dashboard_smoke.{png,pdf}.

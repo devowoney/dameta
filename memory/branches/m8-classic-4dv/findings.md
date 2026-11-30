@@ -386,3 +386,191 @@ Source: tmp/results/models/quality_test_rect.{json,md}, rectangle_table.md (job 
 - Smoke rerun (64 runs, 10 val cases): 0 diverged; tmp/results/m8r/rect_smoke.{md,csv}; README rows updated.
 - Previous bad-emulator (d1w6d1) results archived in tmp/results/m8r_d1w6d1/, tmp/figs/m8r_d1w6d1/,
   <data>/q_chi2_seed42_d1w6d1.json.
+
+## M8-R — Geometry of the 4D-Var cost under model misspecification and model approximation (smoke, 2026-11-29)
+
+### 1. Objective
+The earlier landscape diagnostics are the Hessian spectrum at the analysis (λ_min, κ_H), the share of non-positive-definite
+iterates, and cos(x_true − x_k, −∇J). They measure how hard the cost is to optimize, not how its geometry changes. In
+the strong constraint, λ_min(H) ≈ 0.34 for every model: the t₀ observation and the background add the same floor
+R⁻¹ + B⁻¹ (≈ 0.25 + 0.01–0.12) to every Hessian. κ_H is then a rescaled λ_max, and the cosine mixes the location of
+the minimum with the optimization path. This section measures the geometry of the cost J_M of each model directly. It
+compares J_M with the perfect-model cost J_ref of the same truth (same observations, first guess x_b and B) and
+separates three properties: where the minimum is (a), the local shape at the minimum (b), and the shape over the
+region that contains the problem (c).
+
+### 2. Method
+**Cost as a function of the initial condition.** All quantities refer to J as a function of x₀ ∈ ℝ³.
+- Strong: J_M(x₀).
+- Weak: the reduced cost J_M^red(x₀) = min_η J_M(x₀, η). η*(x₀) is re-optimized at every evaluated point (batched
+  Levenberg-Marquardt Newton with the exact Hessian; |∇_η J| < 10⁻⁷ at the analyses). Its Hessian is the Schur complement
+  H_red = H_xx − H_xη H_ηη⁻¹ H_ηx of the full 27 × 27 Hessian (exact by the implicit-function theorem at η*).
+- Reference: J_ref = the truth model, strong constraint (Q = 0).
+- Analyses x_a^M, x_a^ref: the L-BFGS analyses of the smoke run (full observations), not re-fitted.
+- Rebuilt costs reproduce the recorded J(x_a): to machine precision in the strong runs; within 10⁻⁴ (relative) for
+  most weak runs, where re-optimizing η can only lower J.
+
+**(a) Location and level of the minimum**
+- Shift d² = Δᵀ H_ref(x_a^ref) Δ, with Δ = x_a^M − x_a^ref. This is the displacement of the minimum in the
+  analysis-error metric of the perfect model (H_ref⁻¹ ≈ analysis-error covariance). d² > χ²₃,0.95 = 7.81 means the model
+  moves the minimum by more than the analysis uncertainty.
+- Truth penalty 2[J_M(x_true) − J_M(x_a^M)]. For a consistent cost it is of order χ²₃ (≈ 3).
+- Misfit 2J_M(x_a^M)/p, p = 27 scalar observations (1 = noise level).
+
+**(b) Local shape at the minimum (3 × 3 Hessian H of J or J^red)**
+- Floor-free dynamical Hessian H_dyn = H − B⁻¹ − R⁻¹ (t₀ observation).
+- Affine-invariant distance D(A, B) = ‖log eig(B^{−1/2} A B^{−1/2})‖₂. D(H_M(x_a^M), H_ref(x_a^ref)) = D_tot
+  (0 = same bowl; log 2 = 0.69 = one principal axis twice as stiff).
+- Valley rotation: angle between the soft axes (λ_min eigenvectors) of the two Hessians.
+- Model-point decomposition:
+  - D_model = D(H_M(x_a^ref), H_ref(x_a^ref)): the model's effect, evaluated at the same point;
+  - D_point = D(H_M(x_a^M), H_M(x_a^ref)): the effect of evaluating at the moved minimum;
+  - D is a metric, so D_tot ≤ D_model + D_point.
+- Nonlinearity ‖H − H_GN‖_F / ‖H‖_F: the share of the Hessian due to the curvature of the model (second-order adjoint
+  term). H_GN = B⁻¹ + J_rᵀ J_r is the Gauss-Newton Hessian; in the weak constraint both are reduced by the Schur complement.
+
+**(c) Geometry over a fixed region**
+- Region per case and truth: the ball around x_b in the B metric with radius 1.25 × the largest B-distance from x_b of
+  x_true and of every analysis of that truth (all models, both schemes). The same 200 uniformly drawn points are used
+  for every model of a truth.
+- Non-convex volume: the share of the region where H (strong) or H_red (weak) is not positive definite.
+- Multimodality: 32 Newton minimizations from x₀ ~ N(x_b, B) (weak: η = 0). Converged x₀ within 0.1 count as one
+  minimum. Reported: the number of distinct minima, and the share of starts that reach the lowest one.
+- Quadraticity along x_a → x_true: ρ(s) = [J(x_a + sΔ) − J(x_a)] / (½ s² Δᵀ H Δ), Δ = x_true − x_a, s ∈ {0.1, …, 1}.
+  - ρ(1) = 1: the bowl at the minimum predicts J at the truth.
+  - ρ(1) ≪ 1: J flattens before the truth (a bent valley).
+
+**Setting.** 10 validation cases. Window 1.6 TU, 9 full observations, R = 4I, static B per truth (used as 4B),
+χ²-tuned scalar Q. Medians over cases are reported; IQRs are in tmp/results/m8r_geom/geom_smoke_table.md.
+
+### 3. Results
+
+**Table 1. Strong constraint (median of 10 cases).** Grad. = gradients to converge (L-BFGS); path = share of iterates
+with a non-PD Hessian; d² = shift; pen. = truth penalty; NL = nonlinearity share; ncv = non-convex volume;
+min. = distinct minima; ρ = quadraticity at the truth.
+
+| stage | model / truth | grad. | path | d² | pen. | misfit | D_tot | valley [°] | NL | ncv | min. | ρ |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ref | L1 / L1 | 14.5 | 0.04 | 0 | 1.9 | 0.89 | 0 | 0 | 0.08 | 0.61 | 6 | 0.96 |
+| A1 | F1 / L1 | 16.0 | 0.00 | 10.5 | 15.8 | 0.88 | 0.71 | 1.5 | 0.05 | 0.62 | 5 | 0.78 |
+| A1 | F2 / L1 | 18.0 | 0.06 | 135 | 65.1 | 2.42 | 4.22 | 7.4 | 0.39 | 0.67 | 6 | 0.13 |
+| ref | F1 / F1 | 17.5 | 0.07 | 0 | 3.0 | 0.92 | 0 | 0 | 0.06 | 0.77 | 5 | 1.04 |
+| A2 | E1 / F1 | 18.5 | 0.07 | 11.0 | 19.9 | 0.91 | 1.81 | 8.1 | 0.08 | 0.78 | 5 | 0.84 |
+| A2 | E1b / F1 | 24.5 | 0.17 | 173 | 163 | 1.22 | 4.27 | 20.0 | 0.13 | 0.76 | 5.5 | 0.57 |
+| ref | F2 / F2 | 22.0 | 0.16 | 0 | 2.3 | 0.86 | 0 | 0 | 0.04 | 0.84 | 5.5 | 0.71 |
+| A2 | E2 / F2 | 25.0 | 0.16 | 7.5 | 8.1 | 0.87 | 4.11 | 7.7 | 0.07 | 0.86 | 5.5 | 0.89 |
+| A2 | E2b / F2 | 26.5 | 0.35 | 146 | 18.4 | 1.04 | 8.14 | 24.4 | 0.10 | 0.89 | 6.5 | 0.62 |
+| B | E1 / L1 | 15.5 | 0.07 | 34.6 | 65.0 | 0.92 | 2.09 | 11.0 | 0.08 | 0.65 | 6 | 0.60 |
+| B | E1b / L1 | 18.5 | 0.19 | 81.4 | 75.7 | 0.92 | 4.47 | 21.9 | 0.10 | 0.86 | 5 | 0.33 |
+| B | E2 / L1 | 20.0 | 0.12 | 629 | 221 | 2.44 | 4.29 | 11.3 | 0.40 | 0.70 | 8 | 0.15 |
+| B | E2b / L1 | 19.0 | 0.14 | 864 | 184 | 2.73 | 5.00 | 35.1 | 0.41 | 0.79 | 7 | 0.11 |
+
+**Table 2. Weak constraint (reduced cost; reference = strong perfect model).** Columns as in Table 1.
+
+| stage | model / truth | grad. | path | d² | pen. | misfit | D_tot | valley [°] | NL | ncv | min. | ρ |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A1 | F1 / L1 | 26.5 | 0.02 | 10.2 | 3.4 | 0.85 | 2.93 | 1.8 | 0.04 | 0.32 | 5.5 | 0.96 |
+| A1 | F2 / L1 | 74.5 | 0.27 | 166 | 4.0 | 0.91 | 5.11 | 33.0 | 0.11 | 0.10 | 2.5 | 1.01 |
+| A2 | E1 / F1 | 40.0 | 0.06 | 15.9 | 2.4 | 0.83 | 3.47 | 8.3 | 0.04 | 0.28 | 5 | 1.00 |
+| A2 | E1b / F1 | 54.0 | 0.19 | 296 | 3.4 | 0.88 | 4.78 | 20.7 | 0.06 | 0.24 | 5 | 0.97 |
+| A2 | E2 / F2 | 39.5 | 0.15 | 15.5 | 1.5 | 0.86 | 3.86 | 7.4 | 0.02 | 0.59 | 6 | 0.96 |
+| A2 | E2b / F2 | 44.5 | 0.26 | 231 | 2.0 | 0.98 | 6.10 | 26.1 | 0.02 | 0.64 | 6.5 | 0.95 |
+| B | E1 / L1 | 27.5 | 0.05 | 29.4 | 8.8 | 0.89 | 2.56 | 10.2 | 0.03 | 0.35 | 6 | 0.86 |
+| B | E1b / L1 | 41.0 | 0.15 | 56.9 | 4.6 | 0.85 | 4.62 | 29.2 | 0.05 | 0.27 | 5.5 | 0.86 |
+| B | E2 / L1 | 70.5 | 0.29 | 140 | 3.0 | 0.92 | 5.14 | 41.1 | 0.10 | 0.06 | 2.5 | 1.01 |
+| B | E2b / L1 | 80.5 | 0.40 | 223 | 3.2 | 0.91 | 5.25 | 56.6 | 0.11 | 0.12 | 3.5 | 0.95 |
+
+Further results (all cells):
+- Every smoke analysis is the lowest of the 32 multistart minima (median per cell).
+- λ_min(H_dyn) = 0.00–0.04 in every cell, including the references. Along the soft axis the dynamics add almost no
+  curvature, so that axis is held by the floor B⁻¹ + R⁻¹ alone.
+- Model-point decomposition (strong):
+  - D_model is undefined in 5–10 of 10 cases per model, because H_M(x_a^ref) is not positive definite: the reference
+    minimum lies in a non-convex part of J_M.
+  - Where defined: F1/L1 0.32 vs D_point 0.25; F2/L1 4.41 vs 2.76; E1/F1 3.16 vs 1.66; E2/F2 3.55 vs 1.20.
+- Model-point decomposition (weak): D_point = 0.26–0.94 for every model, against D_model = 2.0–5.8.
+
+Figure: tmp/figs/m8r_geom_dashboard_smoke.{png,pdf} (rows: optimization hardness, (a), (b), (c)).
+
+### 4. Findings
+1. **Model error changes the problem being solved, not the difficulty of solving it.** In the strong constraint,
+   L-BFGS converges in 15–27 gradients in every cell (perfect models 15–22). Each analysis is the global minimum of
+   its own cost among 32 starts. In the strong constraint, the share of the region where the cost is non-convex
+   (0.61–0.89) and the number of minima (5–8) are of the same order for every model of a truth; they belong to the
+   problem (a 1.6-TU window, longer than the decorrelation time), not to the model error.
+2. **Physical misspecification moves the minimum and bends the valley (A1).**
+   - The mild error F1 leaves the minimum within the analysis uncertainty (d² = 10.5 ≈ χ²₃,0.95) and keeps the bowl
+     (D_tot 0.71, valley rotation 1.5°).
+   - The strong error F2 moves the minimum by d² = 135. The truth becomes inconsistent with the cost (penalty 65 vs
+     1.9), and the misfit at the minimum is 2.4 times the noise level. The bowl is quadratic only near the minimum
+     (ρ = 0.13 at the truth), and 39 % of the Hessian comes from the model's curvature (perfect model: 8 %).
+   - The minimum therefore sits in a curved valley away from the truth, while the local convexity seen by the
+     optimizer is unchanged (non-PD path share 0.06; λ_min of the full Hessian at its floor).
+3. **Emulator approximation alone: the minimum moves like the physical error of the same size, and the valley
+   rotates (A2).**
+   - The good emulators move the minimum as much as F1 does on L1 (d² 7.5–11). The bad emulators move it as much as
+     F2 does (146–173), although their one-interval error vs the teacher is 0.44 σ_o against 1.13 σ_o for F2
+     (see "Model rectangle — quantitative model quality").
+   - Approximation rotates the valley more than misspecification of a similar shift: 8° for the good emulators,
+     20–24° for the bad ones, against 7° for F2.
+   - It also shortens the quadratic range (ρ 0.57–0.62 vs 0.71–1.04 for the teachers) and lengthens the non-convex
+     part of the optimization path (bad emulators 0.17 / 0.35 vs teachers 0.07 / 0.16).
+   - It leaves the non-convex volume of the region almost unchanged (F1 0.77 → E1 0.78, E1b 0.76; F2 0.84 → E2 0.86,
+     E2b 0.89).
+   - So approximation error changes the geometry locally (orientation, curvature along the path), not globally.
+4. **Both errors together roughly add (B).**
+   - The displacement is set by the physical error (E2, E2b on L1: d² 629 / 864; misfit 2.4–2.7; ρ 0.11–0.15;
+     nonlinearity 0.40–0.41, as for F2).
+   - The bad emulator adds the rotation (35° for E2b vs 7° for F2).
+   - With the mild physical error, the emulator dominates: E1b/L1 d² 81, rotation 22°.
+5. **The weak constraint turns the shift into a convex, softer cost.**
+   - With the χ²-tuned Q, the truth is consistent again (penalty 1.5–8.8), the misfit is at the noise level
+     (0.83–0.98), and the reduced cost is quadratic up to the truth (ρ 0.86–1.01).
+   - It is markedly more convex: non-convex volume 0.06–0.64 vs 0.62–0.89, and 2.5–3.5 instead of 6–8 minima for
+     the F2 family on L1.
+   - The shift of the minimum is not reduced (d² 10–296).
+   - The soft axis rotates strongly when the physical error is large (F2/L1 33°, E2/L1 41°, E2b/L1 57°), and
+     optimization costs 1.6–4.2 times more gradients. Weak-constraint L-BFGS on the 27-D control is the harder optimization
+     of a geometrically simpler (reduced) problem.
+   - The shape change is due to the model, not to the moved point (D_point ≤ 0.94 ≪ D_model).
+6. **The usual landscape scalars cannot separate these effects.** λ_min(H) is fixed by the floor B⁻¹ + R⁻¹, and the
+   dynamics add no curvature along the soft axis (λ_min(H_dyn) ≈ 0 in every cell). κ_H follows λ_max and is
+   heavy-tailed. The non-PD share and the gradient count change little in the strong constraint. The quantities
+   that separate misspecification from approximation are:
+   - the shift of the minimum in the reference metric, and the truth penalty;
+   - the rotation of the soft axis;
+   - the nonlinearity share;
+   - the quadratic range ρ.
+
+### 5. Limitations
+- Smoke only: 10 validation cases, below the ≥ 50-case standard. Medians are given, and the IQRs are wide (several
+  metrics span an order of magnitude). The findings are trends to confirm on the 200-case test.
+- Full observations only; the x-only pattern was not analysed.
+- Weak D_tot, D_model and the valley rotation compare the weak reduced Hessian with the strong perfect-model Hessian.
+  They include the softening due to Q itself (F1/L1: D_tot 2.93 weak vs 0.71 strong). Weak − strong differences of
+  the same model isolate the effect of the scheme.
+- D_model is undefined in most strong cases (non-PD H_M at x_a^ref); its median is over the defined cases only.
+- E2b weak on L1, case 9: the smoke analysis is not converged in η (re-optimizing η lowers J by 34 %). Its (a)/(b)
+  values are taken off the minimum. L1/F2 weak case 2: 0.3 %.
+- The multistarts and the η solves use a Newton probe that maps the cost; basins are not those of L-BFGS.
+- Region size depends on the farthest analysis of the truth, so its non-convex volume is comparable across the
+  models of one truth, not across truths.
+
+### 6. Reproducibility
+- Code:
+  - src/geom_rect_4dv.py: diagnostics (a)–(c), per (truth, model, scheme);
+  - src/fig_geom_rect_4dv.py: dashboard figure and median table.
+- Inputs: smoke records tmp/results/m8r/smoke/ of the m8-classic-4dv worktree (L-BFGS, full obs, validation, seed 42).
+  The costs are rebuilt from the configuration stored in each record.
+- Runs: src/scripts/lists/m8r_geom_smoke.txt (23 lines), sbatch jobs 85166–85171 (CPU only, one thread per line). The
+  strong cells take 2–10 min and the weak cells 12–48 min.
+- Outputs:
+  - tmp/results/m8r_geom/smoke/<truth>_<model>_<scheme>.nc (per case);
+  - tmp/results/m8r_geom/geom_smoke_table.md (median [IQR]);
+  - tmp/results/m8r_geom/geom_smoke.md (reading guide);
+  - tmp/figs/m8r_geom_dashboard_smoke.{png,pdf}.
+- Fixed settings:
+  - 200 region points per case, seed 1000 × truth index + case;
+  - 32 starts, seed 7 + 1000 × truth index;
+  - cluster tolerance 0.1;
+  - η solved when |∇_η J| < 10⁻⁵ (region) and < 10⁻⁷ (analyses).
