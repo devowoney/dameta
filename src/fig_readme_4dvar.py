@@ -47,23 +47,24 @@ def main():
     ap.add_argument("--scheme", default="strong")
     ap.add_argument("--var", type=int, default=0)
     ap.add_argument("--out", default="docs/figures/m8r_scheme_case4")
+    ap.add_argument("--suffix", default="", help="_o40: data tmp/data_o40, results m8r/smoke_o40 (obs-gap test)")
     a = ap.parse_args()
     root = Path(a.data_root)
     reg = load_registry()
-    d = xr.load_dataset(root / "tmp/data/l63v2_val_seed42.nc")
+    d = xr.load_dataset(root / f"tmp/data{a.suffix}/l63v2_val_seed42.nc")
     dt, L = float(d.attrs["dt"]), int(d.attrs["window"])
     xt = d.x_true.values[a.case]                                   # [T + 1, 3]
     n = xt.shape[0] - 1
     t = np.arange(n + 1) * dt
     t_obs = d.t_obs.values * dt
     y = d.y_obs.values[a.case]
-    xb = torch.tensor(xr.load_dataset(root / "tmp/data/l63v2_val_seed42_bg_l1.nc").x0_b.values[a.case])[None]
+    xb = torch.tensor(xr.load_dataset(root / f"tmp/data{a.suffix}/l63v2_val_seed42_bg_l1.nc").x0_b.values[a.case])[None]
     i1 = L + int(round(1.0 / dt))                                  # 1 TU after the window
 
     rows = {}
     for m in MODELS:
         step = build_model(m, reg, str(root / "tmp/emulators"))[0]
-        r = xr.load_dataset(root / f"tmp/results/m8r/smoke/L1/{m}/bice_{a.scheme}_full_lbfgs_wolfe_lr1_val.nc")
+        r = xr.load_dataset(root / f"tmp/results/m8r/smoke{a.suffix}/L1/{m}/bice_{a.scheme}_full_lbfgs_wolfe_lr1_val.nc")
         xa = torch.tensor(r.x0_a.values[a.case])[None]
         free = run(step, xb, n)[0].numpy()
         ana = run(step, xa, n)[0].numpy()
@@ -104,7 +105,7 @@ def main():
     axs[-1].set(xlabel="time [TU]", xlim=(0, t[-1]))
     h, lab = axs[0].get_legend_handles_labels()
     fig.legend(h, lab, ncol=4, loc="lower center", bbox_to_anchor=(0.5, 0.0), fontsize=7)
-    fig.suptitle(f"4D-Var ({a.scheme}, L-BFGS, full obs), truth L1, validation case {a.case}: "
+    fig.suptitle(f"4D-Var ({a.scheme}, L-BFGS, full obs, {len(t_obs)} obs every {int(d.attrs['obs_every'])} steps), truth L1, validation case {a.case}: "
                  "observations, analysis and forecast vs free forecast", fontsize=8, y=0.995)
     out = Path(a.out)
     fig.savefig(out.with_suffix(".png"), dpi=200)

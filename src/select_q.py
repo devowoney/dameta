@@ -11,7 +11,8 @@ Plateau rule (pilot 2026-11-26): if |r(q_min) - 1| <= PLATEAU already at the sma
 error), q_m = the LARGEST grid q with r(q) >= 1 - PLATEAU (edge of the plateau: most model error the data tolerate). Only observations / the cost are used (no truth).
 A pick on a grid edge is flagged (rule: extend the grid at that edge). Diverged cases are excluded and counted.
 
-Usage (project root):  python src/select_q.py
+Usage (project root):  python src/select_q.py [--suffix _o40]   (suffix: data dirs <ddir>_o40, runs qtune_o40,
+                                                                  table qtune_o40.md; obs-gap test 2026-11-30)
     -> <data dir>/q_chi2_seed42.json  {model: {q, sigma_q, ratio, ratio_std, edge, n_div, grid: {q: ratio}}}
     -> tmp/results/m8r/qtune.md
 """
@@ -27,7 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src/scripts"))
 from m8_lists import Q_EXTRA, Q_GRID, STAGES  # noqa: E402
 
-RES = ROOT / "tmp/results/m8r/qtune"
+SFX = sys.argv[sys.argv.index("--suffix") + 1] if "--suffix" in sys.argv else ""
+RES = ROOT / f"tmp/results/m8r/qtune{SFX}"
 PLATEAU = 0.05
 
 
@@ -37,6 +39,7 @@ def main():
           "scalar observations; pick = median closest to 1.",
           ""]
     for tag, (ddir, bg, _, models) in STAGES.items():
+        ddir += SFX
         out = {}
         grid_q = sorted(Q_GRID + Q_EXTRA.get(tag, []))
         md += [f"## truth {tag} (data {ddir}, shared background {bg})", "",
@@ -78,7 +81,7 @@ def main():
             path = ROOT / ddir / "q_chi2_seed42.json"
             path.write_text(json.dumps(out, indent=1))
             print(f"wrote {path}")
-    (RES.parent / "qtune.md").write_text("\n".join(md))
+    (RES.parent / f"qtune{SFX}.md").write_text("\n".join(md))
     print("\n".join(md))
 
 

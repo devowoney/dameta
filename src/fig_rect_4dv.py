@@ -34,6 +34,7 @@ from dameta.da import FourDVarCost  # noqa: E402
 torch.set_default_dtype(torch.float64)
 VARS = ("x", "y", "z")
 SCHEME_ALPHA = {"strong": 0.9, "weak": 0.35}
+FSFX = ""                       # figure-name suffix: sub smoke_o40 -> "_o40" (obs-gap test, pilot 2026-11-30)
 
 
 def collect(sub):
@@ -96,7 +97,7 @@ def fig_land(runs, plt, tag, p):
                  f"{NAMES[STAGES[tag][2]]} = perfect-model reference (strong only)", x=0.01, ha="left", y=1.02,
                  color=MUTED, fontsize=7)
     fig.tight_layout()
-    save(fig, f"m8r_land_{tag}_{p}")
+    save(fig, f"m8r_land_{tag}_{p}{FSFX}")
     plt.close(fig)
 
 
@@ -169,12 +170,15 @@ def fig_geom(runs, plt, tag, c, p="full"):
     h, lab = axes[0, 0].get_legend_handles_labels()
     fig.legend(h, lab, loc="upper center", ncol=len(lab), bbox_to_anchor=(0.5, 0.995))
     fig.tight_layout(rect=(0.02, 0, 1, 0.975))
-    save(fig, f"m8r_geom_{tag}_{c}")
+    save(fig, f"m8r_geom_{tag}_{c}{FSFX}")
     plt.close(fig)
 
 
 def main():
+    global FSFX
     sub = sys.argv[1] if len(sys.argv) > 1 else "test"
+    FSFX = sub.split("_", 1)[1] if "_" in sub else ""
+    FSFX = f"_{FSFX}" if FSFX else ""
     plt = style()
     (ROOT / "tmp/figs").mkdir(parents=True, exist_ok=True)
     runs = collect(sub)
@@ -183,7 +187,7 @@ def main():
             fig_land(runs, plt, tag, p)
         for c in ("strong", "weak"):
             fig_geom(runs, plt, tag, c)
-    print(f"{len(runs)} L-BFGS runs -> tmp/figs/m8r_*")
+    print(f"{len(runs)} L-BFGS runs -> tmp/figs/m8r_*{FSFX}")
 
 
 if __name__ == "__main__":

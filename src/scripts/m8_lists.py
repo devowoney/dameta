@@ -11,6 +11,11 @@ M8 command lists (branch m8-classic-4dv): classical 4D-Var on the model rectangl
                                                             weak L-BFGS, 50 TRAIN cases, full obs, q grid Q_GRID)
     python src/scripts/m8_lists.py rect_smoke [n_jobs]   -> m8r_smoke_<j>.txt  (M8-R rectangle, 10 val cases)
     python src/scripts/m8_lists.py rect   [n_jobs]       -> m8r_test_<j>.txt   (M8-R rectangle, 200 test cases)
+    python src/scripts/m8_lists.py rect_binfl [n_jobs]   -> m8r_binfl_<j>.txt  (M8-R, L-BFGS, 10 val cases, b_infl in
+                                                            BINFL, strong + weak; 2026-11-30 obs-gap test)
+    --weak-only (rect / rect_smoke): weak lines only (rerun after a Q re-tune)
+    --suffix _o40 (rect / rect_smoke / rect_binfl / qtune / qtune_extra): data dirs <ddir>_o40 (src/make_obs_gap.py, obs every 40 steps), results
+    tmp/results/m8r/<sub>_o40, lists m8r_<sub>_o40_<j>.txt (pilot 2026-11-30: obs-gap test, everything else same)
 Lines run from the project root with src/scripts/sb_parallel.sh; logs in tmp/logs/m8/.
 
 M8-R (pilot 2026-11-26): per truth (STAGES) one SHARED first guess / static B = the truth model's lagged forecast
@@ -70,6 +75,14 @@ def main():
         sfx = "_" + "_".join(sorted(only))
         del argv[i:i + 2]
     keep = lambda m: only is None or m in only        # noqa: E731
+    dsfx = ""
+    weak_only = "--weak-only" in argv
+    if weak_only:
+        argv.remove("--weak-only")
+    if "--suffix" in argv:                            # e.g. --suffix _o40: sparser-obs data dirs (make_obs_gap.py)
+        i = argv.index("--suffix")
+        dsfx = argv[i + 1]
+        del argv[i:i + 2]
     mode = argv[1]
     n_jobs = int(argv[2]) if len(argv) > 2 else 12
     n_cases = int(argv[3]) if len(argv) > 3 else None
@@ -139,23 +152,28 @@ def main():
     elif mode in ("qtune", "qtune_extra"):
         lines = []
         for tag, (ddir, bg, _, models) in STAGES.items():
+            ddir += dsfx
             for m in filter(keep, models):
                 for q in (Q_EXTRA.get(tag, []) if mode == "qtune_extra" else Q_GRID):
                     lines.append(line(m, "weak", "full", "lbfgs_wolfe", 1.0, "train",
-                                      f"tmp/results/m8r/qtune/{tag}/q{q:g}", f"m8r_qtune_{tag}_q{q:g}",
+                                      f"tmp/results/m8r/qtune{dsfx}/{tag}/q{q:g}", f"m8r_qtune{dsfx}_{tag}_q{q:g}",
                                       f"data_dir=${{PWD}}/{ddir} background={bg} background_cov=static cost.q=null "
                                       f"cost.sigma_q={q ** 0.5:.10g} n_cases=50"))
-        write(lines, f"m8r_{mode}{sfx}", n_jobs)
+        write(lines, f"m8r_{mode}{dsfx}{sfx}", n_jobs)
     elif mode in ("rect", "rect_smoke"):
         smoke = mode == "rect_smoke"
         sel = json.loads((ROOT / "tmp/results/m8/selected_lr.json").read_text())
         sub, split, cases = ("smoke", "val", "n_cases=10 ") if smoke else ("test", "test", "")
         lines = []
+        sub += dsfx
         for tag, (ddir, bg, ref, models) in STAGES.items():
+            ddir += dsfx
             qj = json.loads((ROOT / ddir / "q_chi2_seed42.json").read_text())
             for m in filter(keep, (ref,) + models):
                 lr_model = LR_MODEL.get(m, m)                              # no own sweep: see LR_MODEL
                 for c in (("strong",) if m == ref else CONSTRAINTS):       # perfect-model reference: strong only
+                    if weak_only and c != "weak":
+                        continue
                     qx = f" cost.sigma_q={qj[m]['q'] ** 0.5:.10g}" if c == "weak" else ""
                     for p in PATTERNS:
                         for meth in METHODS:
@@ -164,7 +182,22 @@ def main():
                                               f"m8r_{sub}_{tag}",
                                               f"data_dir=${{PWD}}/{ddir} background={bg} background_cov=static "
                                               f"cost.q=null{qx} {cases}landscape_iter=true"))
-        write(lines, f"m8r_{'smoke' if smoke else 'test'}{sfx}", n_jobs)
+        write(lines, f"m8r_{'smoke' if smoke else 'test'}{dsfx}{sfx}", n_jobs)
+    elif mode == "rect_binfl":                     # L-BFGS, 10 val cases, b_infl in BINFL (current chi2 Q)
+        lines = []
+        for tag, (ddir, bg, ref, models) in STAGES.items():
+            ddir += dsfx
+            qj = json.loads((ROOT / ddir / "q_chi2_seed42.json").read_text())
+            for m in filter(keep, (ref,) + models):
+                for c in (("strong",) if m == ref else CONSTRAINTS):
+                    qx = f" cost.sigma_q={qj[m]['q'] ** 0.5:.10g}" if c == "weak" else ""
+                    for p in PATTERNS:
+                        for infl in BINFL:
+                            lines.append(line(m, c, p, "lbfgs_wolfe", 1.0, "val",
+                                              f"tmp/results/m8r/binfl{dsfx}/b{infl:g}/{tag}", f"m8r_binfl{dsfx}_b{infl:g}_{tag}",
+                                              f"data_dir=${{PWD}}/{ddir} background={bg} background_cov=static "
+                                              f"cost.q=null{qx} cost.b_infl={infl:g} n_cases=10 landscape_iter=true"))
+        write(lines, f"m8r_binfl{dsfx}{sfx}", n_jobs)
     else:
         raise ValueError(mode)
 

@@ -574,3 +574,192 @@ Figure: tmp/figs/m8r_geom_dashboard_smoke.{png,pdf} (rows: optimization hardness
   - 32 starts, seed 7 + 1000 × truth index;
   - cluster tolerance 0.1;
   - η solved when |∇_η J| < 10⁻⁵ (region) and < 10⁻⁷ (analyses).
+
+## M8-R — Observation gap: 9 vs 5 observations in the 1.6-TU window (smoke, 2026-11-30 / 12-01)
+
+### 1. Objective
+- Test one change of the M8-R configuration: observations every 40 steps (5 times: t = 0, 40, 80, 120, 160) instead of
+  every 20 steps (9 times), with the window (1.6 TU), R = 4 I, first guess, static B, optimizers and learning rates
+  unchanged.
+- Questions: (i) is the strong-constraint 4D-Var cost harder to minimize with fewer observations; (ii) is the impact of
+  model misspecification and model approximation on the analysis larger with 5 observations; (iii) do the B inflation
+  and the model-error covariance Q, both chosen on the 9-observation problem, have to be re-chosen?
+
+### 2. Method
+- **Data.** The 5-observation data are the 9-observation data with every other observation time removed
+  (src/make_obs_gap.py): same truth trajectories, same noise realizations at the kept times, same shared first guess x_b
+  (truth model, 0.5-TU lagged forecast valid at t₀ − 5 steps). Truths L1, F1 and F2 (stages A1, A2, B of M8-R).
+- **Background covariance.** B is estimated from the t₀ innovations only, B = E[d dᵀ] − R with d = y(t₀) − x_b
+  (src/estimate_b.py). The t₀ observation and x_b are unchanged, so B is identical for both observation gaps and is not
+  re-estimated. The first guess is not cycled, so its error does not depend on the observation density.
+- **Smoke matrix.** The full M8-R smoke (13 truth–model pairs; strong and weak; GD, Adagrad, Adam, L-BFGS; full and
+  x-only observations; 10 validation cases; 184 runs) was repeated with 5 observations.
+- **Q re-tuning.** Each η now covers 40 steps instead of 20, so the 20-step Q is too small. Q = q I was re-tuned by the
+  same χ² rule (median over 50 training cases of 2 J_min / p closest to 1, plateau rule 5 %; weak L-BFGS, full obs;
+  q grid 10⁻³–10², and to 10³ for truth L1; 234 runs). The weak smoke (80 runs) was rerun with the new Q.
+- **B inflation.** L-BFGS with B × b, b ∈ {1, 4, 16} (b = 4 is the M8-R default), strong and weak, full and x-only,
+  10 validation cases, at both observation gaps (2 × 138 runs).
+- **Global minimum of the strong cost** (src/global_min_4dv.py). For each case, J(x₀) is evaluated on a 61³ grid over a box
+  containing x_b, the L-BFGS analysis x_a and x_true (margin 4, half-width ≥ 6). The 30 lowest grid local minima
+  (26-neighbour), x_a and x_true are refined with L-BFGS-B (exact gradient), and minima closer than 10⁻³ are merged.
+  Recorded per case: number of local minima, global minimum x*, whether x_a lies in the basin of x*, and whether
+  L-BFGS stopped before a stationary point (J(x_a) more than 1 % above the minimum reached from x_a). Model-error
+  impact without optimizer effects: |x*_model − x*_ref| and err(x*_model) − err(x*_ref), ref = perfect model of the
+  truth, per case. Strong constraint, full observations, all 13 pairs, both gaps, b ∈ {1, 4, 16}.
+- IC error = |x_a(0) − x_true(0)|; fc1 = forecast RMSE 1 TU after the window, forecast with the estimation model.
+  Values: mean ± std over the 10 cases unless stated.
+
+### 3. Results
+
+**3.1 Strong 4D-Var, L-BFGS, full observations (B × 4).**
+
+| truth | model | IC error, 9 obs | IC error, 5 obs | fc1, 9 obs | fc1, 5 obs | gradients 9 → 5 |
+|---|---|---|---|---|---|---|
+| L1 | L1 | 1.31 ± 0.74 | 1.39 ± 0.71 | 0.91 ± 0.87 | 1.11 ± 0.91 | 22 → 23 |
+| L1 | F1 | 1.82 ± 0.73 | 2.09 ± 1.30 | 1.72 ± 1.15 | 2.60 ± 2.19 | 25 → 18 |
+| L1 | F2 | 5.58 ± 3.32 | 4.76 ± 2.79 | 8.86 ± 4.87 | 9.12 ± 5.06 | 20 → 31 |
+| L1 | E1 | 2.55 ± 0.98 | 3.06 ± 1.74 | 2.41 ± 1.50 | 4.25 ± 3.32 | 22 → 19 |
+| L1 | E2 | 6.06 ± 3.29 | 5.64 ± 2.66 | 9.28 ± 5.83 | 10.24 ± 5.25 | 26 → 29 |
+| L1 | E1b | 3.22 ± 1.19 | 3.81 ± 2.15 | 3.15 ± 1.51 | 4.55 ± 3.90 | 23 → 20 |
+| L1 | E2b | 6.71 ± 3.52 | 5.28 ± 3.05 | 8.37 ± 5.15 | 8.22 ± 4.59 | 22 → 22 |
+| F1 | F1 | 1.51 ± 0.68 | 1.70 ± 0.68 | 3.31 ± 4.56 | 3.45 ± 5.39 | 21 → 22 |
+| F1 | E1 | 1.65 ± 0.74 | 1.79 ± 0.89 | 5.24 ± 6.82 | 4.47 ± 6.42 | 21 → 19 |
+| F1 | E1b | 2.64 ± 0.76 | 2.83 ± 1.17 | 7.07 ± 6.47 | 6.34 ± 6.09 | 27 → 26 |
+| F2 | F2 | 1.43 ± 0.70 | 1.72 ± 0.76 | 4.73 ± 6.18 | 7.16 ± 9.58 | 27 → 22 |
+| F2 | E2 | 1.45 ± 0.70 | 1.76 ± 0.68 | 5.46 ± 6.07 | 7.79 ± 9.04 | 28 → 24 |
+| F2 | E2b | 2.02 ± 1.56 | 2.08 ± 1.28 | 7.32 ± 7.89 | 6.77 ± 9.25 | 29 → 30 |
+
+No run diverged (184/184 at 5 observations). The mean first-guess error is 4.14 (truth L1), 6.33 (F1) and 7.01 (F2).
+
+**3.2 Global minimum of the strong cost (full observations, B × 4).**
+
+| truth | model | # local minima, 9 → 5 | L-BFGS in global basin, 9 → 5 | IC error of x*, 9 → 5 | \|x*_m − x*_ref\|, 9 → 5 |
+|---|---|---|---|---|---|
+| L1 | L1 | 1.5 → 2.1 | 10/10 → 10/10 | 1.31 → 1.39 | — |
+| L1 | F1 | 2.0 → 2.3 | 10/10 → 9/10 | 1.82 → 1.77 | 0.82 → 0.73 |
+| L1 | F2 | 2.2 → 2.6 | 8/10 → 9/10 | 5.43 → 4.60 | 4.72 → 3.99 |
+| L1 | E1 | 1.9 → 2.3 | 10/10 → 8/10 | 2.55 → 2.45 | 1.75 → 1.61 |
+| L1 | E2 | 1.7 → 2.4 | 9/10 → 6/10 | 5.95 → 5.09 | 5.33 → 4.54 |
+| L1 | E1b | 2.0 → 2.4 | 10/10 → 8/10 | 3.22 → 3.01 | 2.79 → 2.53 |
+| L1 | E2b | 2.0 → 2.8 | 8/10 → 7/10 | 6.18 → 5.23 | 5.76 → 5.01 |
+| F1 | F1 | 1.7 → 1.8 | 10/10 → 10/10 | 1.51 → 1.69 | — |
+| F1 | E1 | 1.6 → 1.9 | 10/10 → 10/10 | 1.65 → 1.79 | 0.97 → 0.91 |
+| F1 | E1b | 1.6 → 1.6 | 10/10 → 10/10 | 2.64 → 2.83 | 2.43 → 2.27 |
+| F2 | F2 | 1.9 → 2.3 | 10/10 → 10/10 | 1.43 → 1.72 | — |
+| F2 | E2 | 1.6 → 2.4 | 10/10 → 10/10 | 1.45 → 1.76 | 0.64 → 0.65 |
+| F2 | E2b | 1.8 → 1.9 | 8/10 → 10/10 | 1.97 → 2.08 | 1.84 → 1.58 |
+
+At 9 observations, three of the L1-truth misses are L-BFGS runs stopped before a stationary point (F2: 2, E2b: 1), not
+convergence to a secondary minimum; at 5 observations no run stopped short. Case 4 (median first-guess error, shown in
+tmp/figs/m8r_geom_L1_strong_o40): at 5 observations E2 converges to a secondary minimum (J = 95.7 vs J* = 20.3); the
+other models reach x*.
+
+**3.3 Q re-tuned for the 40-step gap.**
+
+| truth | model | q (20-step gap) | q (40-step gap) | median 2 J_min / p |
+|---|---|---|---|---|
+| L1 | F1 / F2 / E1 | 0.1 / 3.16 / 0.056 | 0.056 (plateau) / 10 / 0.18 (plateau) | 0.95 / 0.94 / 0.96 |
+| L1 | E2 / E1b / E2b | 3.16 / 0.32 / 3.16 | 5.62 / 0.56 / 10 | 1.11 / 1.01 / 0.94 |
+| F1 | E1 / E1b | 0.18 / 1.0 | 0.001 (lower edge) / 0.32 | 0.94 / 1.02 |
+| F2 | E2 / E2b | 0.032 / 0.056 | 0.001 (lower edge) / 0.032 (plateau) | 0.85 / 0.96 |
+
+For E1/F1 and E2/F2 the ratio is below 1 and flat down to q = 10⁻³: the χ² test detects no model error, so a grid
+extension would not move the pick and the weak constraint reduces to the strong one.
+
+Weak 4D-Var, L-BFGS, full observations, IC error (fc1):
+
+| truth | model | 9 obs | 5 obs, 20-step Q | 5 obs, re-tuned Q |
+|---|---|---|---|---|
+| L1 | F1 | 1.77 (1.46) | 2.02 (2.56) | 2.05 (2.57) |
+| L1 | F2 | 2.41 (5.00) | 4.03 (6.46) | 3.58 (6.18) |
+| L1 | E1 | 2.38 (2.17) | 2.77 (3.71) | 2.75 (3.67) |
+| L1 | E2 | 2.43 (5.49) | 3.11 (7.47) | 2.95 (7.52) |
+| L1 | E1b | 2.68 (2.27) | 3.08 (3.80) | 2.87 (3.86) |
+| L1 | E2b | 2.63 (7.21) | 3.08 (8.83) | 2.93 (8.54) |
+| F1 | E1 / E1b | 1.57 / 2.00 | 1.78 / 2.30 | 1.79 / 2.32 |
+| F2 | E2 / E2b | 1.61 / 2.21 | 1.78 / 2.14 | 1.76 / 2.17 |
+
+**3.4 B inflation at 5 observations** (L-BFGS, re-tuned Q; mean IC error for B × 1 / 4 / 16).
+
+| truth, obs | strong | weak |
+|---|---|---|
+| L1, full | L1 1.33 / 1.39 / 1.60; F2 4.57 / 4.76 / 4.93; E2 4.70 / 5.64 / 6.62; E2b 5.01 / 5.28 / 5.46 | F2 3.36 / 3.59 / 3.78; E2 2.86 / 2.95 / 3.13; E2b 2.83 / 2.93 / 3.08 |
+| L1, x-only | L1 2.87 / 3.29 / 4.16; F2 5.79 / 7.06 / 13.23; E2 6.63 / 7.22 / 10.30 | F2 3.83 / 4.21 / 4.96; E2b 3.88 / 4.74 / 6.15 |
+| F1 / F2, full | F1 1.84 / 1.70 / 1.81; F2 1.87 / 1.72 / 1.72 | E1b 2.72 / 2.33 / 2.25; E2 1.89 / 1.76 / 1.75 |
+
+fc1 and the share of iterates with a non-positive-definite Hessian change little with b. No run diverged (138/138).
+
+**3.5 Global minimum vs B inflation** (strong, full observations; mean over the models of the truth group).
+
+| truth | obs | B × 1 | B × 4 | B × 16 |
+|---|---|---|---|---|
+| L1 | 9 | 2.00 minima, L-BFGS at x* 91 % | 1.90, 93 % | 1.97, 89 % |
+| L1 | 5 | 2.43, 84 % | 2.41, 81 % | 2.40, 83 % |
+| F1 + F2 | 9 | 1.75, 97 % | 1.70, 97 % | 1.73, 98 % |
+| F1 + F2 | 5 | 2.22, 100 % | 1.98, 100 % | 1.88, 100 % |
+
+Per model, E2 on truth L1 at 5 observations has the lowest success rate at every b (6–7/10). The IC error of x* rises
+slightly with b for every model (e.g. L1/F2, 5 obs: 4.44 / 4.60 / 4.76).
+
+### 4. Findings
+1. **Fewer observations make the strong 4D-Var cost harder to minimize.**
+   - Halving the observation times increases the number of local minima at every B inflation: by 0.4–0.5 per case on
+     truth L1, and by 0.47 / 0.28 / 0.15 (B × 1 / 4 / 16) on truths F1 and F2 (§3.5).
+   - On truth L1 the L-BFGS analysis reaches the global minimum less often (about 90 % → 83 %), most strongly for the
+     F2-family emulators (E2 9/10 → 6/10, E1 and E1b 10/10 → 8/10).
+   - The curvature at the analysis does not show this: κ_H and the non-PD share at the analysis decrease. These are
+     local quantities at the point where L-BFGS stopped and do not detect a secondary minimum.
+2. **With 5 observations the model-error impact on the initial condition is smaller, not larger.**
+   - At the global minimum, the model-induced shift |x*_model − x*_ref| decreases by 8–16 % for every L1-truth model
+     (F2 4.72 → 3.99, E2 5.33 → 4.54, E2b 5.76 → 5.01) and is unchanged for the emulators of F1 and F2 (§3.2).
+   - For F2, E2 and E2b on L1 the IC error therefore decreases (F2 5.43 → 4.60 at x*), but it stays above the
+     first-guess error (4.14): these analyses are worse than the first guess at both gaps. With 15 instead of 27 scalar
+     observations, J_b weighs relatively more and holds x₀ nearer x_b, which limits how much the misspecified dynamics
+     can displace x₀.
+   - The larger model-error impact seen in the L-BFGS table at 5 observations (e.g. E1/L1: IC 3.06 vs 2.45 at x*) is an
+     optimization effect: it comes from analyses in secondary minima.
+3. **The forecast degrades with fewer observations.** fc1 increases for most models at 5 observations, including the
+   perfect model (L1 0.91 → 1.11, F2 reference 4.73 → 7.16) (§3.1).
+4. **Q must be re-tuned when the observation gap changes; B need not be re-estimated.**
+   - B depends only on the t₀ innovations, which are unchanged.
+   - The χ²-optimal q grows for the large-error models on truth L1 (F2 and E2b 3.16 → 10, E2 3.16 → 5.62), consistent
+     with model error accumulated over 40 instead of 20 steps.
+   - With the re-tuned Q the weak analysis improves where the model error is large (F2/L1 IC 4.03 → 3.58). Weak
+     4D-Var at 5 observations remains worse than at 9 observations for every L1-truth model.
+5. **B inflation does not offset the loss of observations.**
+   - The number of local minima depends little on b at 9 observations. At 5 observations it is flat on truth L1 and
+     decreases with b on truths F1/F2 (2.22 → 1.88), so a tighter B (b = 1) does not make the cost more convex.
+   - The L-BFGS success rate does not depend on b.
+   - On truth L1 the IC error increases monotonically with b for every model and both schemes, most strongly with x-only
+     observations (F2 strong 5.79 → 13.23).
+
+### 5. Limitations
+- Smoke only: 10 validation cases, below the ≥ 50-case standard. Differences of about one case or 0.2 local minima are
+  within case-to-case variability. The increase in the number of minima with 5 observations is present for all b and
+  both truth groups (smallest on F1/F2 at B × 16, +0.15); the b effects are not consistent.
+- The global-minimum search covers the strong constraint and full observations only; the weak control (15–27
+  dimensions) is not searchable on a grid, and x-only observations were not searched. Forecasts from x* were not
+  computed.
+- The grid search is restricted to a box around x_b, x_a and x_true; minima outside it are not counted.
+- Learning rates of GD, Adagrad and Adam were not re-tuned for 5 observations.
+
+### 6. Reproducibility
+- Data: python src/make_obs_gap.py --k 2 --suffix _o40 → tmp/data_o40, tmp/data_tF1_o40, tmp/data_tF2_o40. The
+  20-step Q is kept as q_chi2_seed42_o20tuned.json in each folder.
+- Lists (src/scripts/m8_lists.py, option --suffix _o40):
+  - rect_smoke 23 --suffix _o40 (smoke); rect_smoke 1 --suffix _o40 --weak-only (weak rerun);
+  - qtune 20 --suffix _o40 and qtune_extra 1 --suffix _o40, then python src/select_q.py --suffix _o40;
+  - rect_binfl 1 [--suffix _o40] (B inflation).
+- Global minimum: python src/global_min_4dv.py <record .nc> <out .json>; summaries python src/report_global_min.py
+  [binfl].
+- Jobs (CPU only): smoke 85318–85340, report 85341; global minimum (B × 4) 86688–86713; Q tuning 86781–86804,
+  select_q 86806; B inflation + weak rerun (5 obs) 86813–86841, report 86842; B inflation (9 obs) 86952–86969; global
+  minimum vs b: 52 jobs from 86970 (87006, 87016 moved to sl-mee-br-208).
+- Outputs:
+  - tmp/results/m8r/smoke_o40/, rect_smoke_o40.{md,csv} (re-tuned Q), rect_smoke_o40_qo20.{md,csv} and
+    smoke_o40_qo20/ (20-step Q);
+  - tmp/results/m8r/qtune_o40/, qtune_o40.md;
+  - tmp/results/m8r/binfl_o40/, binfl_o40.md; tmp/results/m8r/binfl/ (9 obs);
+  - tmp/results/m8r/globalmin/{smoke, smoke_o40, binfl, binfl_o40}/, global_min.md, global_min_binfl.md;
+  - figures tmp/figs/m8r_obsgap_{full,x_only}, m8r_binfl_o40_{full,x_only}, m8r_globalmin_binfl,
+    m8r_scheme_case4_o40, m8r_{land,geom}_*_o40.
