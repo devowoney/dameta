@@ -1,0 +1,73 @@
+# M9 meta-learning grid on the M8 model rectangle (branch m9-meta-4dv; memory/branches/m9-meta-4dv/decisions.md).
+# Same problem as M8-R (README §3): window 1.6 TU (160 steps), obs every 40 steps (5 times, DEFAULT since 2026-12-01;
+# was every 20 = 9 times), sigma_o^2 = 4 (data attrs),
+# first guess / static B SHARED by every model of a truth (background = the truth model), B x b_infl 4,
+# weak: Q = q_m I chi2-tuned per (truth, model) -> pass cost.sigma_q = sqrt(q_m) (src/scripts/m9_lists.py does it).
+# Teacher = strong-Wolfe L-BFGS (lr 1), the M8 reference. Cell -> variant / flags: src/dameta/meta/m9_grid.py.
+#     python src/run_meta_b.py --config-name m9 model=f1 variant=delta_exact split=test
+defaults:
+  - meta_b
+  - _self_
+
+dataset: v2
+data_prefix: l63v2
+data_dir: ${project_root:}/tmp/data_o40       # 5 obs; truth L1 (OSE); OSSE: tmp/data_tF1_o40 | tmp/data_tF2_o40
+model: f1                                      # estimation model (src/configs/models.yaml): f1 f2 e1 e2 e1b e2b
+background: l1                                 # shared first guess / B = the truth model's (M8-R)
+background_cov: static
+l1_background: f1
+registry_overrides: {}
+problem: bice
+pattern: full
+constraint: strong
+method: lbfgs_wolfe                            # teacher (training pairs / align target); learner alone at inference
+lr: 1.0
+max_iter: 1000
+tol: 1.0e-6
+forecast: 500
+ctrl_stats: first_guess                        # learner input standardisation from the train first guesses (truth-free)
+
+cost:
+  sigma_o2: null                               # data's sigma_o^2 (4.0)
+  b_infl: 4.0
+  sigma_q: 0.1                                 # overwritten per (truth, model) for weak constraint (chi2 q)
+  q: null
+
+supervised:                                    # (extends meta_b.supervised)
+  driver: step                                 # step (M4: g_hat fed to the teacher step) | learned_grad (M9: g_hat
+                                               # drives strong-Wolfe L-BFGS through run_learned_gradient)
+
+student_free:                                  # M9 supervised student WITHOUT gradient (meta_student_free.py)
+  obs_input: false
+  step_scale: 0.1
+  output_scale: 5.0
+  hidden: 64
+  n_layers: 2
+  lr: 1.0e-3
+  epochs: 50
+  batch_size: 1024
+  grad_clip: 1.0
+  seed: 0
+  pairs_cache: null
+  meta_lr: 1.0e-3                              # (GreedyConfig fields, unused by the supervised fit)
+  num_meta_steps: 1
+  n_epochs: 1
+  batch: 100
+  episode_iters: 100
+  select_k: 10
+
+learned_grad:
+  surrogate_emulator: e1_d10w8d1               # Jacobian supervision: the family's GOOD emulator (F1, E1 -> e1;
+                                               # F2, E2 -> e2); no adjoint of an F model is used
+
+result_group: m9
+out_dir: ${project_root:}/tmp/results/m9/${result_group}
+ckpt_dir: ${project_root:}/tmp/meta/m9/${result_group}
+tb_dir: ${project_root:}/tmp/tb/m9/${result_group}
+exp_name: ${model}_${constraint}_${pattern}${tag}
+
+hydra:
+  run:
+    dir: ${project_root:}/tmp/hydra/m9/${now:%Y-%m-%d_%H-%M-%S}
+  job:
+    chdir: false

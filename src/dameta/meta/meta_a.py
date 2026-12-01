@@ -30,6 +30,14 @@ epoch in the first ICE run). With backtrack, the gradient evaluation at a trial 
 a move with non-finite or increased J is REJECTED and halved from the last accepted point (no extra model run). The
 memory, the next move and the loss / record use ACCEPTED iterates only; the last trial point (after K gradients) is
 kept only if its J (reporting evaluation, not counted) is not larger. Accepted J <= J(x^0): the loss ratio is bounded.
+
+loss="state" / "state_sum" (2026-11-30, M9 row "supervised rollout meta", pilot): SUPERVISED learned optimization,
+the reconstruction error of the initial state against the TRUTH (4DVarNet-style; truth of the train cases only,
+inference stays truth-free):
+    state      mean_cases mean_v ((x0^K_v - x0_true_v) / std_v)^2           (x0 block; std = climatological std)
+    state_sum  the same averaged over the iterates m = 1..K
+In weak constraint only the x0 block has a truth (eta is free). Best epoch on the same loss over val cases (val truth:
+selection only, never test). With use_grad False and no observation input the training needs no model run at all.
 """
 
 import copy
@@ -60,6 +68,7 @@ class UnrollConfig:
     grad_clip: float = 1.0
     seed: int = 0
     loss: str = "final"              # final: J(x^K)/J(x^0) | sum: mean_m J(x^m)/J(x^0), m = 1..K (rewards fast descent)
+                                     # | state: |x0^K - x0_true|^2 / std^2 | state_sum: mean over m (M9, supervised)
     base: str = "none"               # none | lbfgs (ICE cell 3: move = L-BFGS direction of own moves + correction)
     safeguard: str = "none"          # none | backtrack (base lbfgs: reject + halve a move whose J did not decrease)
 
@@ -164,7 +173,16 @@ class LearnedOptimization:
         return {"x": x_fin, "xs": xs, "J_grad": js, "n_grad": K, "g": gs, "x_graph": xg}
 
     # ---- training --------------------------------------------------------------------------------------------
-    def loss(self, cost: FourDVarCost, x0: torch.Tensor) -> torch.Tensor:
+    def loss(self, cost: FourDVarCost, x0: torch.Tensor, x_true: Optional[torch.Tensor] = None) -> torch.Tensor:
+        kind = getattr(self.cfg, "loss", "final")
+        if kind in ("state", "state_sum"):                       # M9 supervised rollout: truth reconstruction error
+            assert x_true is not None, "loss state: the truth x0_true of the cases is required"
+            r = self.unroll(cost, x0, train=True)
+            sd = self.ctrl_std[:3]
+            err = lambda xm: ((xm[:, :3] - x_true) / sd).pow(2).mean(1)    # noqa: E731  [n]
+            if kind == "state_sum":
+                return torch.stack([err(xm) for xm in r["x_graph"]], 1).mean()
+            return err(r["x"]).mean()
         with torch.no_grad():
             j0 = cost(*cost.unpack(x0))
         r = self.unroll(cost, x0, train=True)
@@ -174,8 +192,9 @@ class LearnedOptimization:
         return (cost(*cost.unpack(r["x"])) / j0.clamp_min(TINY)).mean()
 
     def fit(self, make_cost: Callable, x0_train: torch.Tensor, val_cost: FourDVarCost, x0_val: torch.Tensor,
-            log=None) -> list:
-        """Mini-batch Adam over train ICs; keep the epoch with the lowest val loss (mean J(x^K)/J(x^0))."""
+            log=None, xt_train: Optional[torch.Tensor] = None, xt_val: Optional[torch.Tensor] = None) -> list:
+        """Mini-batch Adam over train ICs; keep the epoch with the lowest val loss (mean J(x^K)/J(x^0), or the
+        truth reconstruction error for loss state / state_sum: xt_train / xt_val = true x0 [n, 3])."""
         cfg = self.cfg
         torch.manual_seed(cfg.seed)
         rng = np.random.default_rng(cfg.seed)
@@ -189,7 +208,7 @@ class LearnedOptimization:
             for b0 in range(0, n, cfg.batch):
                 idx = np.sort(perm[b0:b0 + cfg.batch])
                 opt.zero_grad()
-                loss = self.loss(make_cost(idx), x0_train[idx])
+                loss = self.loss(make_cost(idx), x0_train[idx], None if xt_train is None else xt_train[idx])
                 if not torch.isfinite(loss):                  # NaN guard (2026-11-20): skip a non-finite batch
                     n_skip += 1
                     continue
@@ -201,7 +220,7 @@ class LearnedOptimization:
                     n_skip += 1
                 tot += float(loss.detach()) * len(idx)
             self.net.eval()
-            vl = float(self.loss(val_cost, x0_val).detach())   # grad enabled: the unroll needs grad J
+            vl = float(self.loss(val_cost, x0_val, xt_val).detach())   # grad enabled: the unroll needs grad J
             h = {"epoch": ep, "train_ratio": tot / n, "val_ratio": vl, "skipped_batches": n_skip,
                  "s": time.perf_counter() - t0}
             hist.append(h)

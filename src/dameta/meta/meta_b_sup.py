@@ -64,6 +64,10 @@ def collect_teacher_pairs(cost: FourDVarCost, x0_b: torch.Tensor, method: str, l
 
 
 class MetaBSup:
+    # M9: usable as a learned FULL gradient by learned_gradient.run_learned_gradient (strong-Wolfe L-BFGS driver);
+    # requires obs_input False (the line search evaluates per-case copies of the cost, without case observations)
+    full_grad = True
+
     def __init__(self, net: GradNet, cfg: SupConfig, ctrl_mean: torch.Tensor, ctrl_std: torch.Tensor,
                  g_scale: torch.Tensor):
         self.net, self.cfg = net, cfg

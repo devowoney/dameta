@@ -1,0 +1,141 @@
+"""
+M9 meta-learning grid (branch m9-meta-4dv, pilot 2026-11-30) — the SINGLE registry of the table cells, used by the
+command-list generator (src/scripts/m9_lists.py) and the report (src/report_m9.py).
+
+MAIN TABLE — the meta module outputs the UPDATE (learned update rule):
+  ROWS = supervision x type (pilot's 2 x 2):
+    SO  supervised   student optimizer   min |Delta - Delta_hat|^2 / |Delta|^2 (teacher update; truth-free)
+    SR  supervised   rollout meta        min |x0^K - x0_true|^2 / std^2      (truth of the train cases; 4DVarNet-like)
+    UO  unsupervised student optimizer   min J, delta version (chain rule through the previous move)
+    UR  unsupervised rollout meta        min J(x^K) / J(x^0)
+  COLUMNS = learner input (x = running control, k = iteration; never the first guess):
+    A  x, k                    B  x, k, obs                C  x, grad J, k
+    D  x, grad J, k, obs       E  x, grad J, k, L-BFGS memory (10 most recent own (s, y) pairs; base = L-BFGS direction)
+  "obs" = the case observations y (standardised, masked) + mask (+ times for the student).
+  Each cell -> (variant, Hydra overrides, inference cost unit, reuse note). Teacher = strong-Wolfe L-BFGS (lr 1) for
+  every row (training pairs, align target, delta magnitude init); at inference only the learner runs.
+  Hyper-parameters: the M6 ICE-table recipes, changed only where the input column requires it.
+
+LG TABLE (DEFERRED until the main table is finished; pilot 2026-11-30) — the meta module
+outputs a GRADIENT g_hat ~ grad J (learned adjoint); a CLASSICAL step rule turns it into the update:
+  ROWS = gradient source:   EX exact adjoint (reference); SLG-G, SLG-L, ULG-G, ULG-L (2 x 2, see LG_ROWS)
+                            SLG-G g_hat = G_theta(x, k)                          (M4 supervised regressor)
+                            SLG-L learned 3x3 interval TL operators A_theta(x_ti) + exact adjoint recursion on the
+                                  innovations of one forward run (M5 cell 8a / M6 cell 4; no k input)
+  COLUMNS = step rule:      GD  x - lr g_hat  |  Adagrad  |  L-BFGS (strong Wolfe: H_k from (s, g_hat differences),
+                            line search on J from the forward run); lr = the M8 per-model selection.
+  Each LG learner is trained ONCE per seed (L-BFGS teacher data) and applied FROZEN with every step rule.
+"""
+
+ROWS = {
+    "SO": "supervised student optimizer — min ‖Δ − Δ̂‖ (teacher update, truth-free)",
+    "SR": "supervised rollout meta — min ‖x̂₀ᴷ − x₀ᵗʳᵘᵉ‖ (truth, train cases)",
+    "UO": "unsupervised student optimizer — min J (Δ chain rule)",
+    "UR": "unsupervised rollout meta — min J(xᴷ)",
+}
+COLUMNS = {"A": "x, k", "B": "x, k, obs", "C": "x, ∇J, k", "D": "x, ∇J, k, obs"}       # active (first table)
+DEFERRED_COLUMNS = {"E": "x, ∇J, k, L-BFGS memory"}   # pilot 2026-11-30: further step, like the LG table
+SEED_KEY = {"student_free": "student_free.seed", "delta_exact": "delta_exact.seed", "unroll": "unroll.seed",
+            "greedy": "greedy.seed", "delta": "delta.train_seed", "supervised": "supervised.seed",
+            "learned_grad": "learned_grad.seed"}
+K_ROLL = 20                                       # rollout budget (M5/M6 default; sweep {5, 10, 20, 50} later)
+
+# ---- per-variant base recipes (M6 ICE table, src/scripts/ice_meta_v2.sh, minus what the input column sets) --------
+_DELTA_EXACT = ("variant=delta_exact delta_exact.hidden=32 delta_exact.batch_size=64 delta_exact.train_loss=logmean "
+                "delta_exact.select=logmean delta_exact.epochs=30 delta_exact.safeguard=backtrack")
+_DELTA_FREE = ("variant=delta delta.output=free net.hidden=32 delta.safeguard=backtrack delta.w_perf_delta=2.5 "
+               "delta.w_align=0.1 delta.meta_lr=1e-3 delta.n_epochs=10 delta.batch=100 delta.episode_iters=20 "
+               "delta.select_epoch=true delta.select_k=10 delta.select_n_val=200")
+_UNROLL = f"variant=unroll unroll.K={K_ROLL} unroll.epochs=30 unroll.n_val=200"
+_HIST_DE = "delta_exact.hist_m=10 delta_exact.base=lbfgs delta_exact.first_step=teacher"
+_HIST_DF = "delta.hist_m=10 delta.base=lbfgs delta.first_step=teacher"
+_HIST_UR = "unroll.base=lbfgs unroll.safeguard=backtrack"
+
+
+def _roll(loss: str, col: str) -> str:
+    grad = "false" if col in "AB" else "true"
+    obs = "true" if col in "BD" else "false"
+    hist = f" {_HIST_UR}" if col == "E" else ""
+    return f"{_UNROLL} unroll.loss={loss} unroll.use_grad={grad} unroll.obs_input={obs}{hist}"
+
+
+# cell -> (variant, overrides, inference cost, origin)
+CELLS = {
+    # SO: supervised student optimizer (teacher update)
+    "SO-A": ("student_free", "variant=student_free", "1 fwd / iter", "new (meta_student_free.py)"),
+    "SO-B": ("student_free", "variant=student_free student_free.obs_input=true", "1 fwd / iter", "new"),
+    "SO-C": ("delta_exact", _DELTA_EXACT, "1 grad / iter", "delta_exact (M5/M6), no history"),
+    "SO-D": ("delta_exact", f"{_DELTA_EXACT} delta_exact.obs_input=true delta_exact.obs_feat=y", "1 grad / iter",
+             "delta_exact + obs (M5 dev)"),
+    "SO-E": ("delta_exact", f"{_DELTA_EXACT} {_HIST_DE}", "1 grad / iter (+ Wolfe 1st step)",
+             "M6 cell 1 input (offline, horizon 1)"),
+    # SR: supervised rollout meta (truth reconstruction) — new loss on the M5/M6 rollout
+    "SR-A": ("unroll", _roll("state", "A"), "0 model calls", "new loss (meta_a.py state)"),
+    "SR-B": ("unroll", _roll("state", "B"), "0 model calls", "new loss"),
+    "SR-C": ("unroll", _roll("state", "C"), f"{K_ROLL} grad", "new loss"),
+    "SR-D": ("unroll", _roll("state", "D"), f"{K_ROLL} grad", "new loss"),
+    "SR-E": ("unroll", _roll("state", "E"), f"{K_ROLL} grad", "new loss, M6 cell 3 base"),
+    # UO: unsupervised student optimizer (J, delta)
+    "UO-A": ("greedy", "variant=greedy", "1 fwd / iter", "M5 cell 3 (greedy J ratio)"),
+    "UO-B": ("greedy", "variant=greedy greedy.obs_input=true", "1 fwd / iter", "M5 cell 3 + obs"),
+    "UO-C": ("delta", _DELTA_FREE, "1 grad / iter", "unsupervised delta (M5), no history"),
+    "UO-D": ("delta", f"{_DELTA_FREE} delta.obs_input=true", "1 grad / iter", "unsupervised delta + obs"),
+    "UO-E": ("delta", f"{_DELTA_FREE} {_HIST_DF}", "1 grad / iter (+ Wolfe 1st step)", "M6 cell 2"),
+    # UR: unsupervised rollout meta (J(x^K))
+    "UR-A": ("unroll", _roll("final", "A"), "0 model calls", "M5 cell 7"),
+    "UR-B": ("unroll", _roll("final", "B"), "0 model calls", "M5 cell 7 + obs"),
+    "UR-C": ("unroll", _roll("final", "C"), f"{K_ROLL} grad", "M5 cell 5 (Meta-A)"),
+    "UR-D": ("unroll", _roll("final", "D"), f"{K_ROLL} grad", "M5 cell 5 + obs"),
+    "UR-E": ("unroll", _roll("final", "E"), f"{K_ROLL} grad", "M6 cell 3 input (loss final, not sum)"),
+}
+# cells of the active columns (first table, 16 cells); column E cells stay defined for the further step
+ACTIVE_CELLS = [c for c in CELLS if c.split("-")[1] in COLUMNS]
+DEFERRED_CELLS = [c for c in CELLS if c.split("-")[1] in DEFERRED_COLUMNS]
+
+# ---- LG table: gradient source x step rule ---------------------------------------------------------------------
+# LG = 2 x 2 (pilot 2026-11-30): supervision {SLG supervised, ULG unsupervised} x target {G global gradient,
+# L local adjoint = one-interval tangent-linear action A_i^T lambda + exact adjoint recursion}. DEFERRED: run after the
+# main table is finished (pilot). SLG-L will be rewritten matrix-free (V_theta(x_ti, lambda) ~ A_i^T lambda, local)
+# before its runs; ULG-G / ULG-L are not implemented yet.
+LG_ROWS = {
+    "EX": "exact adjoint ∇J (classical 4D-Var, reference)",
+    "SLG-G": "supervised, global: ĝ = G_θ(x, k) regresses the exact ∇J (M4 learner)",
+    "SLG-L": "supervised, local: A_θ(x_tᵢ) matches the emulator one-interval Jacobian; adjoint recursion (cell 8a)",
+    "ULG-G": "unsupervised, global: ĝ trained so its step lowers J, min J(x − step(ĝ)) / J(x)  [to implement]",
+    "ULG-L": "unsupervised (self-sup.), local: A_θ fitted to forward perturbations Mᵢ(x + δ) − Mᵢ(x)  [to implement]",
+}
+# implemented learner -> (variant, Hydra overrides); trained once (method lbfgs_wolfe), frozen with every step rule
+LG_LEARNERS = {
+    "SLG-G": ("supervised", "variant=supervised supervised.driver=learned_grad diag_true_grad=true"),
+    "SLG-L": ("learned_grad", "variant=learned_grad learned_grad.arch=adjoint learned_grad.data=sampled "
+              "learned_grad.loss=jacobian learned_grad.traj_stride=0 learned_grad.n_val_ic=200 diag_true_grad=true"),
+}
+LG_STEPS = {"gd": "GD", "adagrad": "Adagrad", "lbfgs_wolfe": "L-BFGS (Wolfe)"}
+LR_MODEL = {"l1": "f1", "e1b": "e1", "e2b": "e2"}   # models without their own M8 lr sweep (as src/scripts/m8_lists.py)
+
+
+def step_lr(sel: dict, model: str, con: str, pat: str, method: str) -> float:
+    """Learning rate of a step rule: M8 per-model selection (tmp/results/m8/selected_lr.json); L-BFGS: 1."""
+    return 1.0 if method == "lbfgs_wolfe" else float(sel[f"{LR_MODEL.get(model, model)}/{con}/{pat}/{method}"])
+
+
+# family's GOOD emulator = Jacobian supervision of LG-B (no adjoint of an F model is used)
+SURROGATE = {"f1": "e1_d10w8d1", "e1": "e1_d10w8d1", "e1b": "e1_d10w8d1",
+             "f2": "e2_d10w8d1", "e2": "e2_d10w8d1", "e2b": "e2_d10w8d1"}
+
+
+def lg_overrides(learner: str, model: str, seed: int) -> str:
+    variant, ov = LG_LEARNERS[learner]
+    ov = f"{ov} {SEED_KEY[variant]}={seed}"
+    if variant == "learned_grad":
+        ov += f" learned_grad.surrogate_emulator={SURROGATE[model]}"
+    return ov
+
+
+def cell_overrides(cell: str, model: str, seed: int, pairs_cache: str) -> str:
+    """Hydra overrides of one cell for one estimation model and training seed."""
+    variant, ov, _, _ = CELLS[cell]
+    ov = f"{ov} {SEED_KEY[variant]}={seed}"
+    if variant in ("delta_exact", "delta", "student_free"):          # teacher pairs shared across cells and seeds
+        ov += f" {variant}.pairs_cache={pairs_cache}"
+    return ov

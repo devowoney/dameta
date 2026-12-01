@@ -39,6 +39,8 @@ from dameta.meta.learned_gradient import (LearnedGradient, LGConfig, build_lg,  
                                           collect_pairs as collect_lg_pairs,
                                           collect_sampled_pairs as collect_lg_sampled, run_learned_gradient)
 from dameta.meta.meta_b_free import FreeDeltaConfig, train_free_delta  # noqa: E402
+from dameta.meta.meta_student_free import (StudentFree, StudentFreeConfig, build_student_free,  # noqa: E402
+                                           prepare_pairs as prepare_student_pairs)
 from dameta.meta.meta_b_direct import (DirectConfig, DirectDelta, build_direct,  # noqa: E402
                                        collect_delta_pairs, run_direct)
 from dameta.dynamics.emulator import L63Emulator  # noqa: E402
@@ -117,7 +119,8 @@ def train_learner(cfg: DictConfig, step, d: int, ctrl_mean, ctrl_std):
                                     cache=f"{cache}_train.pt" if cache else None)
         # l0 = median teacher step size (gradient units; history mode: in units of the L-BFGS base direction, so the
         # pairs first get their memory attached, and the classical first step is left out)
-        learner.init_magnitude(learner.prepare_pairs(pairs, make_tr()) if ncfg.hist_m else pairs)
+        # (M9 fix 2026-12-01: obs_input also needs the prepared pairs — their observation features — else KeyError 'obs')
+        learner.init_magnitude(learner.prepare_pairs(pairs, make_tr()) if (ncfg.hist_m or ncfg.obs_input) else pairs)
         if not fcfg.episode_iters:                          # 0 = teacher mean iterations on the train cases
             fcfg.episode_iters = int(np.ceil(len(pairs["k"]) / len(xb_tr)))
         va = problem(cfg, "val", cfg.delta.select_n_val) if fcfg.select_epoch else None
@@ -161,7 +164,8 @@ def train_learner(cfg: DictConfig, step, d: int, ctrl_mean, ctrl_std):
                             seed=cfg.delta.train_seed, log=log_ep, val_score=val_score)
         info = {"train_history": hist, "train_grad_evals": len(xb_tr) * cfg.delta.episode_iters * cfg.delta.n_epochs}
     elif cfg.variant == "supervised":
-        scfg = SupConfig(**OmegaConf.to_container(cfg.supervised))
+        sk = OmegaConf.to_container(cfg.supervised)
+        scfg = SupConfig(**{k: sk[k] for k in SupConfig.__dataclass_fields__ if k in sk})   # (M9: + driver)
         va = problem(cfg, "val", cfg.train.n_val_pairs_ic)
         cost_tr, cost_va = make_tr(), va.cost()
         ob = (lambda c: obs_features(c, ctrl_mean, ctrl_std)) if scfg.obs_input else (lambda c: None)  # noqa: E731
@@ -232,11 +236,30 @@ def train_learner(cfg: DictConfig, step, d: int, ctrl_mean, ctrl_std):
         weak = cfg.constraint == "weak"
         pack = lambda xb: torch.cat([xb, torch.zeros(xb.shape[0], 3 * (n_obs - 1))], 1) if weak else xb  # noqa: E731
         va = problem(cfg, "val", uk["n_val"])
+        sup = ucfg.loss in ("state", "state_sum")        # M9 supervised rollout: truth x0 of train / val cases
         hist = learner.fit(lambda idx: make_tr(idx), pack(xb_tr), va.cost(),
                            pack(va.x0_b),
                            log=lambda h: log.info("epoch %s", {k: round(v, 5) if isinstance(v, float) else v
-                                                               for k, v in h.items()}))
+                                                               for k, v in h.items()}),
+                           xt_train=ptr.x_true[:, 0] if sup else None, xt_val=va.x_true[:, 0] if sup else None)
         info = {"train_history": hist, "train_grad_evals": (len(xb_tr) * ucfg.K * ucfg.epochs) if ucfg.use_grad else 0}
+    elif cfg.variant == "student_free":
+        # M9 supervised student optimizer WITHOUT gradient input: free update regressing the teacher update Delta
+        sk = OmegaConf.to_container(cfg.student_free)
+        scfg = StudentFreeConfig(**{k: sk[k] for k in StudentFreeConfig.__dataclass_fields__})
+        learner = build_student_free(d, scfg, ctrl_mean, ctrl_std, ptr.ccfg.n_obs)
+        va = problem(cfg, "val", cfg.train.n_val_pairs_ic)
+        cache = sk.get("pairs_cache")
+        pairs = collect_delta_pairs(make_tr(), xb_tr, cfg.method, float(cfg.lr), int(cfg.max_iter), float(cfg.tol),
+                                    cache=f"{cache}_train.pt" if cache else None)
+        vpairs = collect_delta_pairs(va.cost(), va.x0_b, cfg.method, float(cfg.lr), int(cfg.max_iter),
+                                     float(cfg.tol), cache=f"{cache}_val.pt" if cache else None)
+        pairs, vpairs = prepare_student_pairs(learner, pairs, make_tr()), prepare_student_pairs(learner, vpairs,
+                                                                                               va.cost())
+        log.info("student_free teacher pairs: train %d, val %d", len(pairs["k"]), len(vpairs["k"]))
+        hist = learner.fit(pairs, vpairs, log=lambda h: log.info("epoch %s", {
+            k: round(v, 5) if isinstance(v, float) else v for k, v in h.items()}))
+        info = {"train_history": hist, "train_pairs": int(len(pairs["k"])), "train_grad_evals": 0}
     elif cfg.variant == "learned_grad":
         # M5 cell 8: adjoint-free learned gradient (innovations from a forward run -> grad J_o), supervised on the
         # emulator's autodiff grad J_o along the adjoint-free hybrid classical trajectory
@@ -285,10 +308,14 @@ def run(cfg: DictConfig) -> xr.Dataset:
         sd = torch.load(cfg.checkpoint, weights_only=False)
         learner = DirectDelta.from_state_dict(sd) if free else {"delta": MetaB, "lookahead": MetaB, "supervised": MetaBSup, "greedy": GreedyOptimizer,
                    "unroll": LearnedOptimization, "learned_grad": LearnedGradient,
-                   "delta_exact": DirectDelta}[cfg.variant].from_state_dict(sd)
+                   "delta_exact": DirectDelta, "student_free": StudentFree}[cfg.variant].from_state_dict(sd)
         info = {"loaded_from": str(cfg.checkpoint)}
     else:
-        x_tr = problem(cfg, "train", cfg.train.n_train).x_true
+        # input standardisation statistics (flag ctrl_stats): truth = climatology of the train truth (M4-M6);
+        # first_guess = statistics of the train first guesses x0_b (M9, pilot 2026-11-30: truth-free, so that in the
+        # OSE the truth enters only the SR loss / selection and the metrics)
+        ptr_s = problem(cfg, "train", cfg.train.n_train)
+        x_tr = ptr_s.x0_b if cfg.get("ctrl_stats", "truth") == "first_guess" else ptr_s.x_true
         cm, cs = control_stats(x_tr, ccfg.n_obs, ccfg.sigma_q, weak)
         learner, info = train_learner(cfg, step, d, cm, cs)
         Path(cfg.ckpt_dir).mkdir(parents=True, exist_ok=True)
@@ -302,13 +329,19 @@ def run(cfg: DictConfig) -> xr.Dataset:
                                        .get("safeguard", "none")))                  # inference option
     elif cfg.variant in ("delta", "lookahead"):
         res = run_meta_b(cost, xb, learner, cfg.method, float(cfg.lr), int(cfg.max_iter), float(cfg.tol))
-    elif cfg.variant == "greedy":
+    elif cfg.variant in ("greedy", "student_free"):
         res = run_greedy(cost, xb, learner, int(cfg.max_iter), float(cfg.tol))
     elif cfg.variant == "unroll":
         res = run_meta_a(cost, xb, learner)                      # fixed budget K, no stopping rule
         with open_dict(cfg):
             cfg.max_iter = int(learner.cfg.K)                    # record step axis = K
     elif cfg.variant == "learned_grad":
+        res = run_learned_gradient(cost, xb, learner, cfg.method, float(cfg.lr), int(cfg.max_iter), float(cfg.tol),
+                                   diag_exact=bool(cfg.diag_true_grad))
+    elif cfg.supervised.get("driver", "step") == "learned_grad":
+        # M9 learned-grad J row, column x + k: the M4 state -> grad J regressor drives the teacher (strong-Wolfe
+        # L-BFGS line search on J from one forward run) through the learned-gradient runner (forward runs only)
+        assert not cfg.supervised.obs_input, "supervised driver learned_grad: obs_input must be false"
         res = run_learned_gradient(cost, xb, learner, cfg.method, float(cfg.lr), int(cfg.max_iter), float(cfg.tol),
                                    diag_exact=bool(cfg.diag_true_grad))
     else:
@@ -341,7 +374,8 @@ def main(cfg: DictConfig) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{cfg.exp_name}_{cfg.split}.nc"
     out.to_netcdf(path)
-    cost_var = "n_fwd_evals" if cfg.variant in ("supervised", "greedy", "learned_grad") else "n_grad_evals"
+    cost_var = "n_fwd_evals" if cfg.variant in ("supervised", "greedy", "learned_grad", "student_free") \
+        else "n_grad_evals"
     log.info("%s | diverged %d/%d | converged %d | median %s %.0f | median J_final %.2f | median rmse_x0 %.3f "
              "(bg %.3f) | median rmse_fc@lead100 %.3f | wall %.1fs -> %s",
              cfg.exp_name, int(out.diverged.sum()), out.sizes["ic"], int(out.converged.sum()), cost_var,

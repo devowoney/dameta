@@ -1,0 +1,143 @@
+# Progress — branch m9-meta-4dv
+
+- 2026-11-30: worktree created (branch m9-meta-4dv from main 0a32aa5). Existing meta code mapped to the pilot's 2x2
+  rows (+ learned-∇J row), input as column; decisions.md. No code or jobs yet.
+- 2026-11-30: Framework built (pilot: "build the framework, give me an expecting table, not run the smoke").
+  New: src/dameta/meta/m9_grid.py (cell registry), src/dameta/meta/meta_student_free.py, src/configs/m9.yaml,
+  src/m9_pairs.py, src/scripts/m9_lists.py, src/report_m9.py. Modified: meta_a.py (loss state / state_sum),
+  learned_gradient.py (learned_ghat: full-gradient learners), meta_b_sup.py (full_grad), run_meta_b.py
+  (student_free variant, truth to the rollout fit, supervised.driver=learned_grad). Data / emulators copied from the
+  m8 worktree into tmp/. Checks (login node, no run): py_compile OK; Hydra compose + dataclass build OK for all 22
+  cells; lists headline = 2 pairs + 4 ref + 132 cell lines (22 cells × 3 seeds × F1/E1). Expected table:
+  expected_table.md (tmp/results/m9/m9_table_headline.md). NOT run: smoke, unit tests, any training.
+- 2026-11-30: LG split into its own table (m9_grid LG_ROWS / LG_LEARNERS / LG_STEPS; m9_lists stage `lg`; ref stage now
+  exact-adjoint GD / Adagrad / L-BFGS; report_m9 prints both tables). Headline lists: 2 pairs + 12 ref + 120 cells +
+  12 lg lines. Compose check OK (20 cells + 6 LG learner × step). expected_table.md refreshed. Still nothing run.
+- 2026-11-30: Two-truth bottom-up design (decisions.md). run_meta_b ctrl_stats flag (m9: first_guess); m9_lists rewritten
+  (scopes osse / ose, test only, stage transfer); report_m9 rewritten (per-scope main + LG tables, hierarchy tables).
+  Lists: osse 10 pairs / 30 ref / 600 cells / 60 lg / 352 transfer lines; ose 12 / 36 / 720 / 72 / 264.
+  expected_table_{osse,ose}.md (replace expected_table.md). Not launched (pilot: "before launch").
+- 2026-11-30: LG made a deferred 2 × 2 (SLG / ULG × G / L) in m9_grid / report; lists split (transfer = main cells; lg,
+  lg_transfer deferred). First-table lists: osse 10 pairs / 30 ref / 600 cells / 320 transfer lines (= 960 frozen
+  runs, 3 seeds per line); ose 12 / 36 / 720 / 240 (720). Compose check 0 bad. expected_table_{osse,ose}.md final.
+- 2026-11-30: Reduced first table: m9_grid ACTIVE_CELLS (A–D) / DEFERRED_CELLS (E); m9_lists stages cells (active),
+  cells_e / transfer (selected cells) / lg / lg_transfer deferred; report A–D + deferred note; new
+  src/scripts/m9_launch.sh (pairs 2 jobs + ref 3 jobs now, cells 12 jobs afterok pairs; round-robin nodes, 12 GB/run).
+  Lists: osse 10 pairs / 30 ref / 480 cells; ose 12 / 36 / 576. Not launched.
+- 2026-11-30: One seed per cell (CELL_SEEDS = (0,); stage cells_seeds for 1–2 on selected cells), ref = GD / Adagrad /
+  Adam / L-BFGS (REF_METHODS), report reference rows ×4, launch script resized (2 / 2 / 8 jobs). Lists: osse 10 / 40 /
+  160, ose 12 / 48 / 192. Not launched.
+- 2026-12-01: Switched M9 to 5 obs: copied the M8 _o40 data (3 folders), m9_lists OBS / grp() (data folders, records,
+  learners, teacher pairs, logs tagged _o40), m9.yaml data_dir tmp/data_o40, report reads <truth>_o40 and writes
+  m9_table_<scope>_o40.md, launch job names tagged. Checks: 5-obs problem built for L1/f1 strong + weak and F2/e2b weak
+  (5 cases: n_obs 5, weak d 15, chi2 sigma_q, finite J / grad); compose 0 bad; lists osse 10 / 40 / 160, ose 12 / 48 /
+  192 (all paths _o40). expected_table_{osse,ose}_o40.md replace the 9-obs copies. Not launched.
+- 2026-12-01 01:15: LAUNCHED 5-obs OSSE (pilot "yes, launch OSSE"): pairs 87240 (215), 87241 (213); ref 87242 (215),
+  87243 (213); cells 87244-87251 (210, 211, 212, 214, 208, 215, 213, 215), afterany pairs. Job table
+  tmp/logs/m9/jobs_osse_o40.tsv. m9_launch.sh rewritten (node chosen in the parent shell, job table, cells afterany);
+  new src/scripts/m9_monitor.sh (pending > 20 min -> resubmit on the freest node + patch dependencies; stuck run logs
+  > 120 min -> alert; systematic failure -> alert; OSSE done -> launch OSE on nodes >= 130 GB free). Monitor started
+  01:19 in the background (log tmp/logs/m9/monitor.log), scopes osse then ose.
+- 2026-12-01 02:18: monitor exited (code 5) on a FALSE "OSSE done": the SLURM controller became unreachable (squeue /
+  sinfo "Unable to contact slurm controller"), empty squeue read as "no jobs". Actual OSSE state: pairs 87240/41, ref
+  87242/43 and cells 87244/45/48/49/50/51 COMPLETED; 87246 (SO-C + UO-C lines) still running; 87247 FAILED (exit 123):
+  all 10 UO-D runs crashed, KeyError 'obs' in DirectDelta.init_magnitude (unsupervised Δ + obs_input: teacher pairs
+  not prepared before the magnitude init; existing bug, never run before). Fixed in run_meta_b.py (prepare_pairs when
+  hist_m OR obs_input); fix checked on the cached F1_o40 E1 strong pairs (init OK, 20339 pairs, d_obs 35).
+  Monitor hardened: one squeue snapshot per cycle, a failed squeue skips the cycle; next-scope launch retries sinfo
+  2 h; summary counts each run log once; stage rerun. New src/scripts/m9_rerun.sh (waits for the controller, submits a
+  failed-lines list as stage rerun into the job table). 02:20: background chain m9_rerun.sh osse
+  src/scripts/lists/m9_rerun_osse_0.txt (10 UO-D lines) -> m9_monitor.sh osse ose; waiting for the controller.
+- 2026-12-01 09:20: OSSE (5 obs) COMPLETE. Rerun 87272 (10 UO-D lines, fixed code) on 216 02:23-07:46 COMPLETED; 87246
+  (SO-C + UO-C lines) COMPLETED 07:32 (5 h 52 min). The background chain (rerun -> monitor) was stopped when the
+  session ended after 02:23, so OSE was NOT launched. Per-run check (all ref + cell runs and pairs): 10/10 teacher
+  caches present, 200/200 ref + cell runs with a clean log and a test record (200 cases each, 0 diverged, 0 NaN).
+  87247 stays FAILED in sacct (its UO-D lines; SO-D lines of that job are fine) — superseded by the rerun.
+- 2026-12-01 09:18: LAUNCHED 5-obs OSE (pilot "launch OSE with the monitor, and fill the OSSE table"): pairs 87431 (215),
+  87432 (213); ref 87433 (211), 87434 (210); cells 87435-87442 (212, 214, 216, 215, 213, 211, 210, 215), afterany
+  pairs; cell lists now cell-major with UO-C / UO-D first (3 slow runs per job, first wave; OSSE had all of them in one
+  job). Monitor (scope ose) in the background from 09:19, log tmp/logs/m9/monitor.log.
+- 2026-12-01 09:30: OSSE table filled: tmp/results/m9/m9_table_osse_o40.md (python src/report_m9.py osse). Report
+  fixes: cost cell "not reached [0.00]" when no case reaches 1.01 J* (was "·" = pending); divergence = non-finite
+  final J, shown "(div k/N)", statistics over non-diverged cases. Strict scan (src: job tmp check_finite.py) of the
+  200 OSSE records: only classical GD diverges — weak E1|F1-truth and weak E2|F2-truth 200/200 (eta -> 1e152, J inf;
+  the two problems with chi2 q = 0.001 at the grid edge: J_q curvature 1/q = 1000, GD lr 0.003 from the 9-obs M8
+  selection -> lr x curvature = 3 > 2), strong E1b|F1 3/200, strong E2|F2 1/200, strong / weak E2b|F2 1/200 each.
+  The record flag `diverged` misses it (tests a finite control only; known M8 gap). Meta cells and L-BFGS: 0.
+- 2026-12-01 ~10:30: Pilot asked for TRAINING performance per row (SO / SR / UO / UR). A train-split re-run (stage
+  train_eval in m9_lists: frozen learners + L-BFGS on 200 train cases, jobs 87497-87500) was submitted then CANCELLED at
+  the pilot's request ("don't rerun all, take examples from the trained learners"; no record written). New
+  src/report_m9_train.py builds the tables from the stored training histories only (attrs train_info) ->
+  tmp/results/m9/m9_train_osse_o40.md (160 learner lines; SO imitation error, SR state loss / normalised RMS IC error,
+  UO episode J start -> end + val score, UR J ratio; + a note on which of the 3 pilot questions the histories can
+  answer: 1 = UO / UR only, 2 = none, 3 = SR only). OSE kept running (pilot "keep ose runs behind"): ref done,
+  pairs 87432 running, cells waiting; monitor alive.
+- 2026-12-01: Case-by-case training check (pilot "run 10 train cases for SO-C, SO-D, UO-C, UO-D"): m9_lists
+  train_eval takes M9_NTRAIN and a cell selection; job 87513 (208, 50 runs = 4 cells + L-BFGS teacher on the first
+  10 train cases of the 10 OSSE problems) COMPLETED 7 min 44 s, 0 errors, 50 records <exp>_train.nc.
+  report_m9_train.py section "Case by case on train cases" (acceleration: runs to 1.01 J*_teacher; minima: final J
+  lower / within 1 % / higher, lower in another basin; model error: IC / trajectory / true-model J vs teacher) ->
+  tmp/results/m9/m9_train_osse_o40.md.
+- 2026-12-01: Pilot asked for two summary tables (every meta module: IC error, trajectory error, cost, teacher ref;
+  training cases / inference). Job 87573 (208): the 12 remaining cells on the first 10 train cases of the 10 OSSE
+  problems, COMPLETED 10 min, 0 errors -> 160/160 cell train records. New src/report_m9_summary.py ->
+  tmp/results/m9/m9_summary_osse_o40.md (pooled over problems; cost = runs to 1.01 J*_teacher [reached]; diverged
+  (non-finite J) and trajectory blow-ups (traj. error > 1e3, UO-A/B) excluded and counted).
+- 2026-12-01: report_m9_summary.py: computational-cost columns (pilot): fwd / bwd (adjoint) runs per case to the method's
+  own stopping point (grad_cum or n_grad_evals = 1 fwd + 1 bwd each, line search incl.; + n_fwd_evals for forward-only
+  learners) and wall ms / case (record wall_s / cases; implementation-dependent: L-BFGS line search per case vs
+  batched rollouts; greedy runner's timer includes a diagnostic gradient per iteration, flagged ‡).
+- 2026-12-01: Cost accounting checked in the code (pilot: "confirm before E"). fwd / bwd = DYNAMICAL-model runs needed at
+  inference (meta-module passes never counted; no meta backward at inference): run_direct (SO/UO-C/D) 1 fwd + 1 adjoint
+  per iteration because grad J is the meta INPUT (same run gives J for the stopping rule), clean timer; run_greedy
+  (SO/UO-A/B) 1 fwd per iteration for the STOPPING RULE only (0 with a fixed budget) + 1 diagnostic gradient / iteration
+  inside the timer; run_meta_a (SR/UR) C/D 20 + 20, A/B 0 + 0 but 1 diagnostic gradient / step inside the timer (wall
+  inflated, previously NOT flagged -> fixed: ‡ now also on SR/UR-A/B). Counts in the summary tables were correct.
+- 2026-12-01: findings.md written (pilot request): M9 OSSE 5-obs scientific summary (methods, inference + training-case tables, cost accounting, SO / SR / UO / UR analysis, limitations, reproducibility). OSE not included (running).
+- 2026-12-01 14:34: LAUNCHED column E for SO only (pilot "launch column E (teacher specific) only for SO"): SO-E =
+  delta_exact + own L-BFGS memory (hist_m 10, base lbfgs, first_step teacher), seed 0, 10 OSSE problems (5 obs), test
+  inference. m9_lists.py cells_e now takes a cell selection (`m9_lists.py cells_e osse 5 SO-E`). Jobs 87623-87627
+  (208, 212, 213, 211, 214; 2 runs each), job table tmp/logs/m9/jobs_osse_o40_cells_e.tsv. All 10 runs training at
+  14:36, no error. UO-E / UR-E not launched (pilot discussion: UR-E base = L-BFGS direction of the learner's OWN moves,
+  no teacher needed; UO-E uses the teacher for the first step / align / magnitude init). SR-E on hold (first-guess
+  shortcut).
+- 2026-12-01: SO-E (87623-87627) COMPLETED, 10/10 test records. Job 87644 (213): SO-E on the first 10 train cases of
+  the 10 OSSE problems, COMPLETED 26 s, 10 records. Pilot step-by-step check (Q1 train cost, Q2 inference cost, Q2-2
+  gradient-free direction vs teacher, Q3 E1 vs E1b): new src/report_m9_steps.py (offline, stored histories) ->
+  tmp/results/m9/m9_steps_osse_o40.md (teacher-equivalent cost, gap at 5/10/20/40 gradients, path geometry, direction
+  cosines vs teacher / truth, F1-family per problem). E column added: report_m9.py per-problem tables show A-E (SR/UO/UR-E
+  "not run"), report_m9_summary.py adds the SO-E row (both regenerated).
+- 2026-12-01 ~16:30 CURRENT STATE (snapshot):
+  * OSSE (5 obs): COMPLETE — pairs, ref (GD / Adagrad / Adam / L-BFGS), 16 cells A–D (seed 0), SO-E (seed 0); test
+    (200 cases / problem) + first 10 train cases / problem for every cell and the teacher. Reports: m9_table_osse_o40.md
+    (per problem, columns A–E; SR/UO/UR-E "not run"), m9_summary_osse_o40.md (pooled, + SO-E row),
+    m9_train_osse_o40.md, m9_steps_osse_o40.md (Q1 / Q2 / Q2-2 / Q3 step-by-step check). findings.md §7 = check +
+    conclusions discussed with the pilot.
+  * OSE (5 obs): RUNNING — cells 87437 (216), 87438 (215), 87441 (210), 87442 (215) at ~5 h 50 min; 188 / 240 test
+    records written (ref + pairs done). Monitor launched 09:19 (resubmitted 87440 -> 87512 at 10:29). OSE tables not
+    filled yet (python src/report_m9.py ose; report_m9_summary.py ose).
+  * Not run / deferred: UO-E, UR-E, SR-E (column E only for SO); LG table; hierarchy transfer; seeds 1–2.
+  * Pending pilot choice (proposed checks): (1) untrained SO-E rule (epoch -1 = L-BFGS direction, median step, no
+    line search) on the test split, ~10 min CPU — separates learning from line-search removal; (2) Q3 for E2 vs E2b
+    (existing records) and OSE replication; (3) seeds 1–2 for SO-E and UR-C/D.
+  * Git: nothing committed (git is user-only). New/changed this session: src/report_m9_steps.py (new),
+    src/report_m9.py + src/report_m9_summary.py (E column), src/scripts/lists/m9_train_eval_e_osse_0.txt.
+- 2026-12-01 19:12: OSE (5 obs) COMPLETE (87437/87438/87441/87442/87512 COMPLETED, 240/240 test records). Tables
+  generated: tmp/results/m9/m9_table_ose_o40.md (per problem), m9_summary_ose_o40.md (pooled inference, 2400 cases/row).
+  OSE training-case table and SO-E row empty (train_eval / column E not run for OSE).
+- 2026-12-01: report_m9_summary.py takes an optional 2nd arg strong|weak (pool one constraint only; output
+  m9_summary_<scope><OBS>_<con>.md). Generated m9_summary_osse_o40_weak.md (4 problems) and m9_summary_ose_o40_weak.md
+  (6 problems; training-case table empty: OSE train_eval not run).
+- 2026-12-01: strong-only pooled tables generated: m9_summary_osse_o40_strong.md (6 problems), m9_summary_ose_o40_strong.md (6 problems, train table empty).
+- 2026-12-01: first-guess check (data_o40 / data_tF1_o40 / data_tF2_o40, train + test): x0_b == x_true(t0-5) exactly (max diff 0) in every case; background = truth model forecast of the true state (tau_b 50, time_shift 5). |x0_b - x_true(t0)| mean 5.1-6.3.
+- 2026-12-02 PAUSED (user: will commit, then come back). Redesign agreed, NOT implemented yet:
+  * first guess = imperfect-model forecast of the true past state (L1 truth <- F1, F1 truth <- E1, F2 truth <- E2;
+    tau_b 50, time_shift 5), shared by every model; new data dirs tmp/data*_o40_fg; static B + Q (chi2) re-estimated;
+    classical refs, teacher pairs, 16 cells, train-eval on 10 train cases all re-run (OSSE + OSE).
+  * one architecture for all 16 cells: FreeUpdateNet 2x64 (SO-C/D -> student_free + grad input; UO-A..D -> greedy
+    one-step RAW J, grad input for C/D, no teacher align); UR loss = raw J(x^K) (no J(x^0) normalisation); SR unchanged.
+  * watchdog campaign script (stateful, restartable, retries failed/preempted lines, never exits on transient errors);
+    nodes 206, 208-216 (205 drained, 207 avoided), >12 jobs OK at night.
+  * stashed (not in src): tmp/stash_m9_fg/m9_fg_data.py (data builder), tmp/stash_m9_fg/estimate_b.patch (skip missing
+    test_ood split). Restore: mv tmp/stash_m9_fg/m9_fg_data.py src/ && git apply tmp/stash_m9_fg/estimate_b.patch
+  * src/scripts/lists/m9_*.txt (33 used lists) deleted on user request (regenerable with src/scripts/m9_lists.py).

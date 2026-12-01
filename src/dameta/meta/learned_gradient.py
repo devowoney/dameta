@@ -304,6 +304,15 @@ def build_lg(d: int, n_obs: int, cfg: LGConfig, ctrl_mean, ctrl_std, train_pairs
                            train_pairs["g"].std(0).clamp_min(1e-12))
 
 
+def learned_ghat(cost: FourDVarCost, learner, c: torch.Tensor, k, fwd: dict) -> torch.Tensor:
+    """Learned gradient at control c. Default (cell 8a): analytic grad J_b [+ grad J_q] + learned grad J_o from the
+    forward run. Learners with `full_grad` (M9: the M4 state -> grad J regressor, meta_b_sup.MetaBSup) predict the
+    whole gradient from (x, k) and use no forward information."""
+    if getattr(learner, "full_grad", False):
+        return learner.predict(c, k)
+    return analytic_grad(cost, c) + learner.grad_obs(c, k, fwd, cost.weak)
+
+
 def learned_grad_cost(cost: FourDVarCost, learner) -> FourDVarCost:
     """Same problem as `cost`, but grad(c) = (J, g^) from ONE forward run + the learned grad J_o (no adjoint).
     A subclass of the cost's own class, so ReferenceStep can build per-case copies with the usual constructor; the
@@ -314,7 +323,7 @@ def learned_grad_cost(cost: FourDVarCost, learner) -> FourDVarCost:
         def grad(self, c):
             with torch.no_grad():
                 fwd = forward_run(self, c)
-                g = analytic_grad(self, c) + learner.grad_obs(c, LearnedGradCost.k, fwd, self.weak)
+                g = learned_ghat(self, learner, c, LearnedGradCost.k, fwd)
             return fwd["J"], g
     return LearnedGradCost(cost.step, cost.y, cost.mask, cost.x0_b, cost.cfg, weak=cost.weak, b_inv=cost.b_inv)
 
@@ -343,7 +352,7 @@ def run_learned_gradient(cost: FourDVarCost, x0_init: torch.Tensor, learner, met
             active = active * (~(active.bool() & ((rel < tol) | ~torch.isfinite(j)))).to(c.dtype)
         if active.sum() == 0:
             break
-        g_hat = analytic_grad(cost, c) + learner.grad_obs(c, k, fwd, cost.weak)
+        g_hat = learned_ghat(cost, learner, c, k, fwd)
         if wolfe:
             lg_cost.__class__.k = k
         f = teacher(c, g_hat, active, j=j)
