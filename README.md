@@ -27,7 +27,7 @@ Registry: `src/configs/models.yaml`.
 | **E1b** | MLP tendency (1 hidden layer × 6, SiLU) + RK4, 1 F1 training trajectory, 5k steps (`e1_d1w6d1s5000`) | F1 | 0.442 | 2.45 ± 1.41 | 0.480 | 2.36 ± 1.28 |
 | **E2b** | same, teacher F2, 8k steps (`e2_d1w6d1s8000`) | F2 | 0.437 | 2.21 ± 1.45 | 1.192 | 4.20 ± 1.58 |
 
-m = RMS error accumulated over one observation interval (20 steps) from the true state; w = RMS error over the 1.6-TU
+m = RMS error accumulated over 20 steps (0.2 TU) from the true state; w = RMS error over the 1.6-TU
 window from the true x₀ (mean ± std over cases); both / σ_o (σ_o = 2), 200 test cases. Ref = the model's own
 reference (L1 for F, the teacher for E). All seven models are stable over 20 TU. Sources: `src/model_quality.py`,
 `tmp/results/models/rectangle_table.md` in the m8 worktree.
@@ -98,14 +98,21 @@ window of case 0 decorrelates later (2.1–4.5 TU) and shows the spread between 
 
 ## 3. 4D-Var on the model rectangle (branch `m8-classic-4dv`, experiment M8-R)
 
-**Problem.** Window 1.6 TU (160 steps), observations every 20 steps (9 times), R = 4 I, H = I (full) or x only.
-Strong constraint: control x₀ ∈ ℝ³. Weak constraint: control (x₀, η₁…η₈) ∈ ℝ²⁷ with J_q = ½ Σ ηᵢᵀ Q⁻¹ ηᵢ.
+**Problem.** Window 1.6 TU (160 steps), observations every 40 steps (5 times: t = 0, 40, 80, 120, 160 steps),
+R = 4 I, H = I (full) or x only. Strong constraint: control x₀ ∈ ℝ³. Weak constraint: control (x₀, η₁…η₄) ∈ ℝ¹⁵ with
+J_q = ½ Σ ηᵢᵀ Q⁻¹ ηᵢ, one η per 40-step interval.
+
+**Observation configuration (default since 2026-12-01).** The 5-observation data are the earlier 9-observation data
+(every 20 steps) with every other observation time removed (`src/make_obs_gap.py --k 2 --suffix _o40`): same truth
+trajectories, same noise realizations at the kept times, same first guess. B depends only on the t₀ innovations and is
+unchanged; Q was re-tuned for the 40-step gap. The 9-observation results and the comparison of both gaps are in
+`memory/branches/m8-classic-4dv/findings.md` (section "Observation gap").
 
 | item | setting |
 |---|---|
 | first guess x_b | truth model's 0.5-TU lagged forecast valid at t₀ − 5 steps, **shared** by all models of a truth (pure timing error) |
 | B | static 3×3 per truth, truth-free: B = E[d dᵀ] − R from t₀ innovations (1000 train cases), used as 4B |
-| Q | q_m I per (truth, model), χ²-tuned: median 2J_min / p = 1 (truth-free) |
+| Q | q_m I per (truth, model), χ²-tuned for the 40-step gap: median 2J_min / p = 1 (truth-free) |
 | optimizers | GD, Adagrad, Adam, L-BFGS (strong-Wolfe); ≤ 1000 iterations, tol 10⁻⁶ |
 | diagnostics | exact Hessian at every iterate (λ_min, κ_H, non-PD share), cos(x_true − x₀ᵏ, −∇J), J on coordinate planes |
 
@@ -122,7 +129,7 @@ E1 / E2 = good emulators (E1g / E2g); E1b / E2b = bad emulators (1 training IC, 
 configuration (shared first guess and B, χ²-tuned Q, E1 / E2 learning rates).
 
 **The scheme on one case** (truth L1, strong, L-BFGS, full obs, validation case 4). Each model assimilates the same
-9 observations (○) from the same first guess. Thick line: 4D-Var analysis over the window, then its forecast. Dashed:
+5 observations (○) from the same first guess. Thick line: 4D-Var analysis over the window, then its forecast. Dashed:
 the same model's free forecast from the first guess (no assimilation). Black: truth. Top-right of each panel: error at
 t₀ (first guess → analysis) and forecast error 1 TU after the window. The first guess is the truth 5 steps late, so
 the free L1 run follows the truth with a small lag.
@@ -134,22 +141,23 @@ run yet.
 
 | stage | truth | model | IC error, strong | IC error, weak | fc RMSE 1 TU, strong | fc RMSE 1 TU, weak | gradients (strong) |
 |---|---|---|---|---|---|---|---|
-| ref | L1 | L1 | 1.31 ± 0.74 | — | 0.91 ± 0.87 | — | 22 |
-| A1 | L1 | F1 | 1.82 ± 0.73 | 1.77 ± 0.57 | 1.72 ± 1.2 | 1.46 ± 1.2 | 25 |
-| A1 | L1 | F2 | 5.58 ± 3.3 | 2.41 ± 0.53 | 8.86 ± 4.9 | 5.00 ± 2.0 | 20 |
-| B | L1 | E1 | 2.55 ± 0.98 | 2.38 ± 0.86 | 2.41 ± 1.5 | 2.17 ± 1.5 | 22 |
-| B | L1 | E2 | 6.06 ± 3.3 | 2.43 ± 0.63 | 9.28 ± 5.8 | 5.49 ± 2.2 | 26 |
-| B | L1 | E1b | 3.22 ± 1.2 | 2.68 ± 0.84 | 3.15 ± 1.5 | 2.27 ± 1.3 | 23 |
-| B | L1 | E2b | 6.71 ± 3.5 | 2.63 ± 0.78 | 8.37 ± 5.2 | 7.21 ± 3.5 | 22 |
-| ref | F1 | F1 | 1.51 ± 0.68 | — | 3.31 ± 4.6 | — | 21 |
-| A2 | F1 | E1 | 1.65 ± 0.74 | 1.57 ± 0.77 | 5.24 ± 6.8 | 4.94 ± 6.6 | 21 |
-| A2 | F1 | E1b | 2.64 ± 0.76 | 2.00 ± 0.55 | 7.07 ± 6.5 | 4.88 ± 5.2 | 27 |
-| ref | F2 | F2 | 1.43 ± 0.70 | — | 4.73 ± 6.2 | — | 27 |
-| A2 | F2 | E2 | 1.45 ± 0.70 | 1.61 ± 0.62 | 5.46 ± 6.1 | 5.79 ± 6.8 | 28 |
-| A2 | F2 | E2b | 2.02 ± 1.6 | 2.21 ± 1.2 | 7.32 ± 7.9 | 9.26 ± 9.8 | 29 |
+| ref | L1 | L1 | 1.39 ± 0.71 | — | 1.11 ± 0.91 | — | 23 |
+| A1 | L1 | F1 | 2.09 ± 1.3 | 2.05 ± 1.3 | 2.60 ± 2.2 | 2.57 ± 2.3 | 18 |
+| A1 | L1 | F2 | 4.76 ± 2.8 | 3.58 ± 2.7 | 9.12 ± 5.1 | 6.18 ± 3.0 | 31 |
+| B | L1 | E1 | 3.06 ± 1.7 | 2.75 ± 1.5 | 4.25 ± 3.3 | 3.67 ± 2.8 | 19 |
+| B | L1 | E2 | 5.64 ± 2.7 | 2.95 ± 1.7 | 10.2 ± 5.3 | 7.52 ± 4.5 | 29 |
+| B | L1 | E1b | 3.81 ± 2.1 | 2.87 ± 1.1 | 4.55 ± 3.9 | 3.86 ± 3.6 | 20 |
+| B | L1 | E2b | 5.28 ± 3.0 | 2.93 ± 1.6 | 8.22 ± 4.6 | 8.54 ± 4.3 | 22 |
+| ref | F1 | F1 | 1.70 ± 0.68 | — | 3.45 ± 5.4 | — | 22 |
+| A2 | F1 | E1 | 1.79 ± 0.89 | 1.79 ± 0.89 | 4.47 ± 6.4 | 4.48 ± 6.4 | 19 |
+| A2 | F1 | E1b | 2.83 ± 1.2 | 2.32 ± 1.0 | 6.34 ± 6.1 | 5.51 ± 6.6 | 26 |
+| ref | F2 | F2 | 1.72 ± 0.76 | — | 7.16 ± 9.6 | — | 22 |
+| A2 | F2 | E2 | 1.76 ± 0.68 | 1.76 ± 0.68 | 7.79 ± 9.0 | 7.80 ± 9.1 | 24 |
+| A2 | F2 | E2b | 2.08 ± 1.3 | 2.17 ± 1.5 | 6.77 ± 9.3 | 7.88 ± 9.8 | 30 |
 
-IC error = |x_a(0) − x_true(0)|; forecasts are run with the estimation model. All tables (all optimizers, x-only,
-paired Δ): `tmp/results/m8r/rect_smoke.md` in the m8 worktree.
+IC error = |x_a(0) − x_true(0)|; forecasts are run with the estimation model. Weak constraint with the Q re-tuned for
+the 40-step gap. All tables (all optimizers, x-only, paired Δ): `tmp/results/m8r/rect_smoke_o40.md` in the m8
+worktree.
 
 **Cost geometry (truth L1, full obs, L-BFGS).** Left box: strong; right box (light): weak.
 
@@ -159,6 +167,14 @@ paired Δ): `tmp/results/m8r/rect_smoke.md` in the m8 worktree.
 L-BFGS path, first guess (■), analysis (●) and truth (★).
 
 ![Cost landscapes](docs/figures/m8r_geom_L1_strong.png)
+
+**Local minima of the strong cost (all truths, full obs, 10 validation cases).** For each case, J(x₀) is evaluated on a
+61³ grid over a box containing x_b, the L-BFGS analysis and x_true; the lowest grid minima, the analysis and x_true are
+refined with L-BFGS-B, giving the local minima and the global minimum x* (`src/global_min_4dv.py`, m8 worktree).
+(a) number of local minima per case; (b) cases whose L-BFGS analysis lies in the basin of x* (solid) or in a secondary
+minimum (hatched); (c) IC error of x* (○) and, for trapped cases, of the L-BFGS analysis (×, joined to its x*).
+
+![Local minima](docs/figures/m8r_globalmin.png)
 
 ## 4. Earlier milestones (D1 v1/v2 settings, details in `memory/findings.md`)
 
@@ -170,7 +186,7 @@ L-BFGS path, first guess (■), analysis (●) and truth (★).
 | `m4-meta-b` | Meta-B learned optimizer: 7.4× fewer gradients than Adagrad, forecast +10 % |
 | `m5-meta-grid` | meta grid under model error; adjoint-structured learned gradient (cell 8a) ×2.3–2.9 wall-clock at equal quality; no learner beats L-BFGS |
 | `m7-model-rectangle` | five-model rectangle, emulator degradation screen, ensemble error growth (§1–2) |
-| `m8-classic-4dv` | bad emulators E1b / E2b (§1); classical 4D-Var on the rectangle, static B, χ²-tuned Q, Hessian diagnostics (§3) |
+| `m8-classic-4dv` | bad emulators E1b / E2b (§1); classical 4D-Var on the rectangle, static B, χ²-tuned Q, Hessian diagnostics (§3); observation gap 20 → 40 steps (default) |
 
 ## 5. Repository
 
@@ -181,7 +197,7 @@ src/dameta/da/         cost.py (strong / weak / BPE), fourdvar.py, gradients.py
 src/dameta/meta/       learned optimizers (M4–M5)
 src/dameta/eval/       landscape.py (Hessian diagnostics), lyapunov.py
 src/                   run_4dvar_v2.py, estimate_b.py, select_q.py, report_rect_4dv.py, fig_rect_4dv.py,
-                       fig_models.py, fig_readme_models.py, fig_readme_4dvar.py
+                       fig_models.py, fig_readme_models.py, fig_readme_4dvar.py, fig_readme_globalmin.py
 src/scripts/           SLURM wrappers and command lists
 memory/                constitution, decisions, findings (main + memory/branches/<branch>/)
 docs/figures/          figures of this README
@@ -191,6 +207,11 @@ Environment: conda env `oceanai` (`environment.yaml`). Outputs go to `tmp/` (git
 Reproduce the model figures: `python src/fig_readme_models.py --data-root <worktree with tmp/data, tmp/emulators>` (m8: 1.6-TU window data)
 (same IC, two ICs) and `python src/fig_models.py --data-root <same worktree> --n-fixed 2000 --window-tu 1.6` (error growth and decorrelation,
 `tmp/figs/fig_models_{growth,decorr}.png`).
+Reproduce the 4D-Var data and figures (5 obs): `python src/make_obs_gap.py --k 2 --suffix _o40` (→ `tmp/data_o40`,
+`tmp/data_tF{1,2}_o40`), runs from `src/scripts/m8_lists.py ... --suffix _o40`, then
+`python src/fig_readme_4dvar.py --suffix _o40` (scheme figure) and `python src/fig_rect_4dv.py smoke_o40` (`tmp/figs/m8r_{land,geom}_*_o40`);
+local minima: `python src/global_min_4dv.py <record .nc> <out .json>` per (truth, model) (m8), then
+`python src/fig_readme_globalmin.py --data-root <m8 worktree>` (→ `docs/figures/m8r_globalmin.png`).
 
 ## License
 
