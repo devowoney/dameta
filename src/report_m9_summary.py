@@ -36,8 +36,10 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "src/scripts"))
 from dameta.meta.m9_grid import ACTIVE_CELLS, CELLS, COLUMNS, DEFERRED_COLUMNS, ROWS  # noqa: E402
 
-COLUMNS = {**COLUMNS, **DEFERRED_COLUMNS}
+COLUMNS = {**COLUMNS, **DEFERRED_COLUMNS, "Ca": "x, ∇J, k, previous update"}
 SUMMARY_CELLS = ACTIVE_CELLS + ["SO-E"]   # pilot 2026-12-01: column E, SO only
+if "UO-Ca" in CELLS:                       # pilot 2026-12-03: UO-C(a) = UO-C + own previous update, row after UO-C
+    SUMMARY_CELLS.insert(SUMMARY_CELLS.index("UO-C") + 1, "UO-Ca")
 from m9_lists import OBS, PAT, SCOPES, grp  # noqa: E402
 from report_m9 import ms, to_target  # noqa: E402
 
@@ -115,7 +117,7 @@ def table(split, scope, title) -> list:
         div = f" ({a['div']} diverged)" if a["div"] else ""
         if name in CELLS:
             r, c = name.split("-")
-            label, inp = f"**{r}**", f"{c}: {COLUMNS[c]}"
+            label, inp = f"**{r}**", f"{'C(a)' if c == 'Ca' else c}: {COLUMNS[c]}"
         else:
             label, inp = f"**{name}**", "—"
         # trajectory blow-up: the estimation-model forecast from an off-attractor analysis explodes (error > 1e3)

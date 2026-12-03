@@ -92,11 +92,13 @@ class FreeUpdateNet(nn.Module):
     """
 
     def __init__(self, d: int, use_grad: bool = True, d_obs: int = 0, hidden: int = 64, n_layers: int = 2,
-                 emb_dim: int = 8, output_scale: float = 5.0, zero_init: bool = True, log_k: bool = True):
+                 emb_dim: int = 8, output_scale: float = 5.0, zero_init: bool = True, log_k: bool = True,
+                 prev_input: bool = False):
         super().__init__()
         self.d, self.use_grad, self.d_obs, self.output_scale = d, use_grad, d_obs, float(output_scale)
+        self.prev_input = bool(prev_input)           # M9 UO-C(a): own previous update as input (d extra inputs)
         self.emb = IterationEmbedding(emb_dim, log_input=log_k)
-        layers, width = [], d * (2 if use_grad else 1) + d_obs + emb_dim
+        layers, width = [], d * (2 if use_grad else 1) + d_obs + (d if self.prev_input else 0) + emb_dim
         for _ in range(n_layers):
             layers += [nn.Linear(width, hidden), nn.SiLU()]
             width = hidden
@@ -106,8 +108,11 @@ class FreeUpdateNet(nn.Module):
             nn.init.zeros_(self.head.weight)
             nn.init.zeros_(self.head.bias)
 
-    def forward(self, x_std: torch.Tensor, g_std, k, obs=None) -> torch.Tensor:
-        parts = [x_std] + ([g_std] if self.use_grad else []) + ([obs] if self.d_obs else [])
+    def forward(self, x_std: torch.Tensor, g_std, k, obs=None, prev=None) -> torch.Tensor:
+        if self.prev_input and prev is None:         # no previous move (iteration 0): zero input
+            prev = torch.zeros_like(x_std)
+        parts = [x_std] + ([g_std] if self.use_grad else []) + ([obs] if self.d_obs else []) \
+            + ([prev] if self.prev_input else [])
         h = torch.cat(parts + [self.emb(k, x_std.shape[0])], dim=1)
         out = self.head(self.body(h))
         return self.output_scale * torch.tanh(out / self.output_scale)

@@ -255,7 +255,8 @@ if __name__ == "__main__":
     stage, scope = sys.argv[1], sys.argv[2]
     n_jobs = int(sys.argv[3]) if len(sys.argv) > 3 else 12
     sel = sys.argv[4].split(",") if len(sys.argv) > 4 else None    # cells selected after inference (seeds, transfer)
-    make = {"qtune": qtune_lines, "pairs": pairs_lines, "ref": ref_lines, "cells": cell_lines,
+    make = {"qtune": qtune_lines, "pairs": pairs_lines, "ref": ref_lines,
+            "cells": lambda sc: cell_lines(sc, sel or ACTIVE_CELLS),         # 4th argument: selected cells (UO-Ca)
             "cells_seeds": lambda sc: cell_lines(sc, sel or ACTIVE_CELLS, tuple(s for s in SEEDS if s not in CELL_SEEDS)),
             "cells_e": lambda sc: cell_lines(sc, sel or DEFERRED_CELLS),      # pilot 2026-12-01: SO-E only first
             "train_eval": lambda sc: train_eval_lines(sc, sel or ACTIVE_CELLS),

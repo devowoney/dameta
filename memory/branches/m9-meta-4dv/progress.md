@@ -169,3 +169,18 @@
   (m9_summary_*_o40_fg*.md). Hybrid UO on the free net still unstable (weak C/D IC error ~2.5e3, ~200 diverged OSE weak).
 - 2026-12-03: removed src/scripts/m9_launch.sh, m9_monitor.sh, m9_rerun.sh (superseded by src/scripts/m9_campaign.{py,sh}).
 - 2026-12-03: findings.md §8 written (grid v2 setup, plain-text summary, 8 full tables, caveats, reproducibility).
+- 2026-12-03 UO-C(a) (pilot: "UO-C + the network takes its own previous update, detached, like the gradient; expect the
+  network to see curvature-based optimization"; NOT column E: no (s, y) memory, no L-BFGS base). Code: FreeUpdateNet
+  prev_input (d extra inputs, zero at iteration 0); meta_greedy GreedyConfig.prev_input: previous APPLIED move
+  x^k - x^{k-1} (detached data), input in output units / (step_scale * ctrl_std), used in training (align + move) and
+  inference (run_greedy); hybrid loss only. Cell UO-Ca in m9_grid.py (GRID_V2) = UO-C + greedy.prev_input=true
+  (outside ACTIVE / DEFERRED cells). m9_lists.py: stage "cells" now honours the 4th argument (cell selection).
+  report_m9_summary.py: UO-C(a) row after UO-C. configs/meta_b.yaml greedy.prev_input: false.
+  Smoke 89432 (E1 | F1-truth strong + weak, tiny budgets, group smoke_uoca, outputs removed after): OK.
+  Campaign: list src/scripts/lists/m9_uoca_all.txt (22 problems; per line test train+infer && first-10 train cases),
+  split m9_uoca_{0,1,2}.txt -> jobs 89433 (210), 89434 (211), 89435 (213), sb_parallel 8 CPUs. Budget = UO-C.
+- 2026-12-03 21:49 UO-C(a) campaign DONE (89433/89434/89435): 22/22 test + 22/22 train-case records, no error.
+  Summaries regenerated (job 89880, M9_OBS=_o40_fg M9_NTRAIN=10; UO-C rows identical to §8). findings.md §9 = UO-C(a)
+  tables (rows only, no conclusions). Git: nothing committed (user-only).
+- 2026-12-03: src/scripts/lists/m9_*.txt (8 UO-C(a) lists, untracked) deleted on user request (regenerable with
+  src/scripts/m9_lists.py, stages cells / train_eval with 4th argument UO-Ca). Tracked ice_* / m8* lists kept.

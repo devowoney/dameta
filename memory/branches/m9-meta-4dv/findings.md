@@ -458,3 +458,56 @@ reachable on that node) and were re-run elsewhere; no run failed for a code reas
 (src/dameta/meta/m9_grid.py). Campaign: `sbatch --nodelist=sl-mee-br-<N> src/scripts/m9_campaign.sh <root> <name> ose osse`
 (env M9_OBS=_o40_fg, M9_NTRAIN=10; watchdog state tmp/logs/m9/campaign_<name>/). Reports: `M9_OBS=_o40_fg python
 src/report_m9_summary.py <osse|ose> [strong|weak]`, `python src/report_m9.py <osse|ose>`.
+
+## 9. UO-C(a) — UO-C + the learner's own previous update as input [2026-12-03]
+
+Sources (M9_OBS=_o40_fg): tmp/results/m9/m9_summary_{osse,ose}_o40_fg_{strong,weak}.md (src/report_m9_summary.py,
+regenerated; UO-C rows unchanged vs §8). Records tmp/results/m9/{L1,F1,F2}_o40_fg/*_UO-Ca_s0_{test,train}.nc; jobs
+89433-89435 (lists regenerable: `M9_OBS=_o40_fg M9_NTRAIN=10 python src/scripts/m9_lists.py {cells,train_eval}
+<osse|ose> 1 UO-Ca`; each test line was chained with its UO-Ca train-case line).
+
+**Setup.** UO-C (hybrid loss, free-update network, inputs x, ∇J, k) plus one input: the learner's own previous applied
+update xᵏ − xᵏ⁻¹ (detached data, in the network's output units, zero at k = 0). No (s, y) memory, no previous gradient,
+no L-BFGS base (not column E). Same budget, seed (0), problems, test split (200 cases / problem) and training-case
+evaluation (first 10 train cases / problem) as UO-C. Cell key UO-Ca.
+
+#### Test cases (200 per problem)
+
+| setting | module | IC error | traj. error | runs to 1.01 J*_T [reached] | runs / case (fwd = bwd) |
+|---|---|---|---|---|---|
+| OSSE strong | first guess | 5.48 ± 4.6 | — | 0 | 0 |
+| | L-BFGS teacher | 2.18 ± 1.8 | 9.94 ± 3.8 | 19.9 ± 17 g [1.00] | 27.3 ± 19 |
+| | UO-C | 12.5 ± 9.3 | 16.3 ± 5 | 190 ± 2e+02 g [0.18] | 843 ± 2.8e+02 |
+| | UO-C(a) | 21.5 ± 20 | 18.2 ± 4.2 | 76.2 ± 1.2e+02 g [0.16] | 877 ± 2.5e+02 |
+| OSSE weak | first guess | 5.48 ± 4.6 | — | 0 | 0 |
+| | L-BFGS teacher | 2.24 ± 1.6 | 10.6 ± 3.5 | 28.8 ± 22 g [1.00] | 42.6 ± 28 |
+| | UO-C | 2.42e+03 ± 1.9e+03 | 12.4 ± 4.6 (573 bu) | 113 ± 1.2e+02 g [0.10] | 938 ± 2.1e+02 |
+| | UO-C(a) | 1.17e+03 ± 1.3e+03 | 12.9 ± 4.8 (531 bu) | 99.8 ± 1.4e+02 g [0.14] | 895 ± 2.7e+02 |
+| OSE strong | first guess | 4.25 ± 2.5 | — | 0 | 0 |
+| | L-BFGS teacher | 3.85 ± 2.5 | 13.3 ± 4.2 | 20.2 ± 22 g [1.00] | 29.9 ± 26 |
+| | UO-C | 10.6 ± 6.2 | 16.5 ± 3.8 | 172 ± 2e+02 g [0.21] | 781 ± 3.2e+02 |
+| | UO-C(a) | 8.21 ± 4.9 | 15.6 ± 4.5 | 223 ± 2.1e+02 g [0.32] | 810 ± 3.2e+02 |
+| OSE weak | first guess | 4.25 ± 2.5 | — | 0 | 0 |
+| | L-BFGS teacher | 2.51 ± 1.4 | 12.7 ± 3.8 | 42 ± 43 g [1.00] | 65.1 ± 52 |
+| | UO-C | 3.46e+03 ± 2.5e+03 (211 div.) | 15 ± 8.7 (759 bu) | 83.8 ± 57 g [0.06] | 841 ± 2.9e+02 |
+| | UO-C(a) | 2.04e+03 ± 1.8e+03 (170 div.) | 28.7 ± 86 (678 bu) | 55.3 ± 52 g [0.02] | 892 ± 2.3e+02 |
+
+#### Training cases (first 10 per problem)
+
+| setting | module | IC error | traj. error | runs to 1.01 J*_T [reached] | runs / case (fwd = bwd) |
+|---|---|---|---|---|---|
+| OSSE strong | L-BFGS teacher | 2.14 ± 1.5 | 10.7 ± 3.8 | 13.8 ± 7.8 g [1.00] | 19.8 ± 7.8 |
+| | UO-C | 10.8 ± 7.7 | 16.4 ± 4 | 142 ± 1.4e+02 g [0.27] | 852 ± 2.8e+02 |
+| | UO-C(a) | 15.8 ± 13 | 17 ± 4.2 | 112 ± 2e+02 g [0.18] | 860 ± 2.5e+02 |
+| OSSE weak | L-BFGS teacher | 2.18 ± 1.4 | 11.4 ± 3.8 | 22 ± 8.6 g [1.00] | 34.5 ± 9.9 |
+| | UO-C | 2.52e+03 ± 1.8e+03 | 11.9 ± 3.1 (29 bu) | 57 ± 43 g [0.12] | 920 ± 2.1e+02 |
+| | UO-C(a) | 1.42e+03 ± 1.3e+03 | 13.2 ± 2.8 (29 bu) | 55.7 ± 41 g [0.15] | 911 ± 2.3e+02 |
+| OSE strong | L-BFGS teacher | 4.11 ± 2.7 | 13.7 ± 3.6 | 26.2 ± 23 g [1.00] | 37.6 ± 27 |
+| | UO-C | 11 ± 6.1 | 16.6 ± 3.6 | 226 ± 2.2e+02 g [0.20] | 852 ± 2.8e+02 |
+| | UO-C(a) | 7.56 ± 4.7 | 15.7 ± 4.3 | 200 ± 1.6e+02 g [0.33] | 776 ± 3.4e+02 |
+| OSE weak | L-BFGS teacher | 2.55 ± 1 | 13.3 ± 3.5 | 56 ± 51 g [1.00] | 81 ± 58 |
+| | UO-C | 3.51e+03 ± 2.6e+03 (11 div.) | 14.1 ± 4.8 (36 bu) | 58.5 ± 0.5 g [0.04] | 832 ± 3.1e+02 |
+| | UO-C(a) | 2.11e+03 ± 2e+03 (8 div.) | 14.9 ± 3.8 (35 bu) | 93 ± 0 g [0.02] | 862 ± 2.6e+02 |
+
+First guess (training cases): IC error 4.35 ± 4.4 (OSSE), 4.13 ± 2.1 (OSE). g = gradient runs; bu = forecast blow-ups
+left out of the trajectory error; div. = diverged cases. One seed.

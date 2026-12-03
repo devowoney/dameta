@@ -115,6 +115,11 @@ if GRID_V2:
         "UO-C": ("greedy", f"{_GR} greedy.use_grad=true", "1 grad / iter", "v2: hybrid UO + grad"),
         "UO-D": ("greedy", f"{_GR} greedy.use_grad=true greedy.obs_input=true", "1 grad / iter",
                  "v2: hybrid UO + grad + obs"),
+        # UO-C(a) (pilot 2026-12-03): UO-C + the learner's OWN previous update x^k - x^{k-1} as input (detached data,
+        # like the gradient; no (s, y) memory, no L-BFGS base, not column E). Selected explicitly (stage cells / train_eval
+        # with 4th argument UO-Ca); "Ca" is not a column letter, so it is in neither ACTIVE_CELLS nor DEFERRED_CELLS.
+        "UO-Ca": ("greedy", f"{_GR} greedy.use_grad=true greedy.prev_input=true", "1 grad / iter",
+                  "v2: hybrid UO + grad + previous update"),
         **{f"UR-{c}": ("unroll", _roll("raw", c), "0 model calls" if c in "AB" else f"{K_ROLL} grad", "v2: raw J(x^K)")
            for c in "ABCD"},
     })

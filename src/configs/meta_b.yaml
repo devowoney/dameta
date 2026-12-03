@@ -138,6 +138,7 @@ greedy:                       # M5 cell 3: free update without gradient, online 
   teacher_method: lbfgs_wolfe  # hybrid: teacher step, training only
   teacher_lr: 1.0
   select_stat: median          # median | q90 (best epoch)
+  prev_input: false            # M9 UO-C(a): own previous update as input (detached data, hybrid loss only)
 
 unroll:                       # learned optimization (M5 cells 5 = use_grad true / 7 = use_grad false)
   K: 20                       # fixed step budget (sweep {5, 10, 20, 50})
