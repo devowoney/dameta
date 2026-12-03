@@ -141,3 +141,31 @@
   * stashed (not in src): tmp/stash_m9_fg/m9_fg_data.py (data builder), tmp/stash_m9_fg/estimate_b.patch (skip missing
     test_ood split). Restore: mv tmp/stash_m9_fg/m9_fg_data.py src/ && git apply tmp/stash_m9_fg/estimate_b.patch
   * src/scripts/lists/m9_*.txt (33 used lists) deleted on user request (regenerable with src/scripts/m9_lists.py).
+- 2026-12-02 ~00:30 GRID v2 CAMPAIGN LAUNCHED (M9_OBS=_o40_fg, M9_NTRAIN=10), watchdog job 87893 (sl-mee-br-213),
+  state tmp/logs/m9/campaign_v2/{state.json,watchdog.log}; results tmp/results/m9/{L1,F1,F2}_o40_fg/.
+  * data: src/m9_fg_data.py -> tmp/data{,_tF1,_tF2}_o40_fg (first guess F1 / E1 / E2 forecast; |x_b - x_true(t0)|
+    mean 4.2 / 5.2 / 5.8 test; static B chi2 ~3 on train). Q: m9_lists qtune (234 weak L-BFGS runs, 50 train cases)
+    -> select_q.py --suffix _o40_fg (run by the watchdog) -> weak lines generated after.
+  * code: grid v2 in m9_grid.py (active when M9_OBS ends with _fg): SO-C/D student_free + use_grad; UO-A..D greedy
+    loss raw (+ use_grad C/D); UR loss raw; SR unchanged. meta_greedy.py (use_grad, loss raw, grad_cum),
+    meta_student_free.py (grad input), meta_a.py (loss raw), configs meta_b.yaml / m9.yaml (new fields),
+    m9_lists.py (TRUTH first-guess model per suffix, qtune stage, schemes() fixed to the truth model),
+    report_m9.py (gradient units for grad-input greedy), report_m9_summary.py (‡ only A/B), select_q.py (label),
+    estimate_b.py (skip missing split). Watchdog: src/scripts/m9_campaign.{py,sh}.
+  * smoke (job 87892, 8 cells x test + train reload, tiny budgets): all OK.
+- 2026-12-02 02:59 GRID v2 CAMPAIGN DONE: 1070/1070 tasks done, 0 failed (31 pending-resubmits on 215, no run retry).
+  select_q: EDGE picks q = 0.001 for L1/F1 and F2/E2 (lower grid edge). Reports (M9_OBS=_o40_fg):
+  tmp/results/m9/m9_summary_{ose,osse}_o40_fg{,_strong,_weak}.md, m9_table_{ose,osse}_o40_fg.md.
+- 2026-12-02 ~08:45 UO RE-RUN (pilot: "UO is the hybrid of supervised learned optimizer and unsupervised J
+  minimising"; raw J for UO was a misread of the pilot's intent, raw J was for UR only). UO-A..D now loss=hybrid on the
+  shared FreeUpdateNet (meta_greedy.episode_hybrid: 2.5 <g^k, D^{k-1}>/<g^{k-1}, f^{k-1}> + 0.1 |D - (-f)|^2/|f|^2 +
+  1e-4 reg, teacher strong-Wolfe L-BFGS training only; budget 10 epochs x episodes 20 it x 100 cases, best epoch q90
+  J(x^10) over 200 val). Dropped vs the old delta UO: l0 magnitude init, inner sub-step chain. Gradient enters the loss
+  for all columns, the input only for C/D. Raw-J UO archived: tmp/archive/m9_uo_rawJ/. Smoke 88157 OK (16 runs).
+  Campaign v2_uo: watchdog job 88158, tmp/logs/m9/campaign_v2_uo/ (only the 176 UO tasks are open).
+- 2026-12-03 02:17 UO HYBRID RE-RUN DONE (campaign v2_uo, 1070/1070). 46 UO train-eval lines first failed on
+  sl-mee-br-209 ("python: command not found", 91 jobs, env not reachable on that node) -> watchdog now detects node
+  env failures (node skipped 2 h, attempt not counted); 209 excluded, lines re-run OK. Reports regenerated
+  (m9_summary_*_o40_fg*.md). Hybrid UO on the free net still unstable (weak C/D IC error ~2.5e3, ~200 diverged OSE weak).
+- 2026-12-03: removed src/scripts/m9_launch.sh, m9_monitor.sh, m9_rerun.sh (superseded by src/scripts/m9_campaign.{py,sh}).
+- 2026-12-03: findings.md §8 written (grid v2 setup, plain-text summary, 8 full tables, caveats, reproducibility).

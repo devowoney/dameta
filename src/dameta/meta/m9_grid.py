@@ -27,6 +27,8 @@ outputs a GRADIENT g_hat ~ grad J (learned adjoint); a CLASSICAL step rule turns
   Each LG learner is trained ONCE per seed (L-BFGS teacher data) and applied FROZEN with every step rule.
 """
 
+import os
+
 ROWS = {
     "SO": "supervised student optimizer — min ‖Δ − Δ̂‖ (teacher update, truth-free)",
     "SR": "supervised rollout meta — min ‖x̂₀ᴷ − x₀ᵗʳᵘᵉ‖ (truth, train cases)",
@@ -88,6 +90,35 @@ CELLS = {
     "UR-D": ("unroll", _roll("final", "D"), f"{K_ROLL} grad", "M5 cell 5 + obs"),
     "UR-E": ("unroll", _roll("final", "E"), f"{K_ROLL} grad", "M6 cell 3 input (loss final, not sum)"),
 }
+# ---- GRID v2 (pilot 2026-12-02), active when M9_OBS ends with "_fg" (imperfect-model first guess data) ------------
+# ONE architecture for every cell: the free-update network (FreeUpdateNet, 2 x 64 SiLU MLP, Delta = 0.1 std U,
+# |U| <= 5, zero-initialised head); rows differ only by loss / training data / inference loop:
+#   SO  supervised student: teacher pairs, relative MSE to the teacher update; C/D: + g_std input (student_free)
+#   SR  supervised rollout: |x0^K - x0_true|^2 / std^2 (unchanged)
+#   UO  unsupervised student, HYBRID loss (M5 / M6 unsupervised delta): J decrease through the previous move (chain
+#       rule) + 0.1 x alignment to the teacher step (training only) + reg; C/D: + g_std input. (Raw J one step ahead
+#       tried first, 2026-12-02: archived in tmp/archive/m9_uo_rawJ.)
+#   UR  unsupervised rollout: RAW J(x^K) (no J(x^0) normalisation)
+GRID_V2 = os.environ.get("M9_OBS", "_o40").endswith("_fg")
+if GRID_V2:
+    _SF = "variant=student_free"
+    # UO = hybrid unsupervised-delta loss (pilot 2026-12-02) with the M5 / M6 UO budget: 10 epochs, episodes of
+    # 20 iterations on 100 cases, best epoch = q90 of J(x^10) over 200 val cases
+    _GR = ("variant=greedy greedy.loss=hybrid greedy.n_epochs=10 greedy.episode_iters=20 greedy.batch=100 "
+           "greedy.n_val=200 greedy.select_k=10 greedy.select_stat=q90")
+    CELLS.update({
+        "SO-C": ("student_free", f"{_SF} student_free.use_grad=true", "1 grad / iter", "v2: free net + grad"),
+        "SO-D": ("student_free", f"{_SF} student_free.use_grad=true student_free.obs_input=true", "1 grad / iter",
+                 "v2: free net + grad + obs"),
+        "UO-A": ("greedy", _GR, "1 fwd / iter", "v2: hybrid UO"),
+        "UO-B": ("greedy", f"{_GR} greedy.obs_input=true", "1 fwd / iter", "v2: hybrid UO + obs"),
+        "UO-C": ("greedy", f"{_GR} greedy.use_grad=true", "1 grad / iter", "v2: hybrid UO + grad"),
+        "UO-D": ("greedy", f"{_GR} greedy.use_grad=true greedy.obs_input=true", "1 grad / iter",
+                 "v2: hybrid UO + grad + obs"),
+        **{f"UR-{c}": ("unroll", _roll("raw", c), "0 model calls" if c in "AB" else f"{K_ROLL} grad", "v2: raw J(x^K)")
+           for c in "ABCD"},
+    })
+
 # cells of the active columns (first table, 16 cells); column E cells stay defined for the further step
 ACTIVE_CELLS = [c for c in CELLS if c.split("-")[1] in COLUMNS]
 DEFERRED_CELLS = [c for c in CELLS if c.split("-")[1] in DEFERRED_COLUMNS]

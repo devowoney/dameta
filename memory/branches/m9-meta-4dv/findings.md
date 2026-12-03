@@ -1,6 +1,6 @@
 # Findings — branch m9-meta-4dv
 
-# Milestone 9 — Meta-learned optimization for 4D-Var initial-condition estimation on the model rectangle: OSSE, 5 observations [2026-12-01; OSE pending]
+# Milestone 9 — Meta-learned optimization for 4D-Var initial-condition estimation on the model rectangle: OSSE, 5 observations [2026-12-01; OSE + grid v2 in §8, 2026-12-03]
 
 Sources (m9-meta-4dv worktree): tmp/results/m9/m9_summary_osse_o40.md (src/report_m9_summary.py),
 tmp/results/m9/m9_table_osse_o40.md (src/report_m9.py), tmp/results/m9/m9_train_osse_o40.md (src/report_m9_train.py).
@@ -215,3 +215,246 @@ teacher +0.0002 / +0.05 vs +0.10 / +0.33). F2 family not checked.
   Adam / Adagrad / GD at that budget), UO-D (teacher-level quality at ≈ 24× cost). Not useful: SO/UO-A/B, SO/UO-C/D,
   UR-A/B; SR accuracy is the first-guess shortcut (re-test with a first guess not built from the truth).
 - Caveats: one seed, OSSE only, Q3 on the F1 family only, SO-E attribution pending the untrained-rule run.
+
+## 8. Grid v2 — imperfect-model first guess, one shared network, OSSE + OSE [2026-12-03]
+
+Sources (m9-meta-4dv worktree, M9_OBS=_o40_fg, M9_NTRAIN=10): tmp/results/m9/m9_full_tables_o40_fg.md (tables
+below), m9_summary_{ose,osse}_o40_fg{,_strong,_weak}.md (+ wall time), m9_table_{ose,osse}_o40_fg.md (per problem).
+Campaigns: tmp/logs/m9/campaign_v2 (1070/1070 runs) and campaign_v2_uo (UO re-run, 176 runs).
+
+**What changed vs §1–7 (pilot 2026-12-02).**
+- First guess (IC): no longer the truth model's forecast of the true state (that gave x_b = x_true(t0 − 5) exactly in
+  every case, the SR shortcut). Now an IMPERFECT model's 0.5-TU forecast from the true past state, same 5-step timing
+  error, shared by every model of a truth: L1 truth ← F1, F1 truth ← E1, F2 truth ← E2 (src/m9_fg_data.py, data
+  tmp/data{,_tF1,_tF2}_o40_fg). |x_b − x_true(t0)| test mean 4.25 (L1), 5.18 (F1), 5.78 (F2); |x_b − x_true(t0 − 5)|
+  mean 1.5–1.8, never 0. Static B re-estimated (chi2 ≈ 3 on train); Q chi2-re-tuned (234 weak L-BFGS runs) — q on the
+  lower grid edge (0.001) for L1/F1 and F2/E2. Classical references and teacher pairs re-run.
+- One architecture for all 16 cells: the free-update network (2 × 64 SiLU MLP, Δ = 0.1 std U, |U| ≤ 5, zero-init head).
+  SO-C/D = the same network with the standardised gradient as input (replaces delta_exact).
+- UR loss = raw J(x^K) (no J(x^0) normalisation). SR unchanged (state loss, truth).
+- UO = hybrid loss on the shared network, all four columns: 2.5 × J decrease through the previous move (chain rule)
+  + 0.1 × alignment to the strong-Wolfe L-BFGS teacher step (training only) + 1e-4 reg; 10 epochs, episodes of
+  20 iterations on 100 cases, best epoch = q90 J(x^10) on 200 val cases. Not carried over from the old delta UO: the
+  teacher step-size init and the inner sub-step chain. A first UO run with raw J one step ahead (misread of the pilot's
+  intent) is archived in tmp/archive/m9_uo_rawJ/.
+- Problems: OSSE strong 6 (F1/F2 truth × perfect model, emulator, bad emulator), OSSE weak 4 (emulators only),
+  OSE strong 6 and weak 6 (L1 truth × F1, F2, E1, E2, E1b, E2b). Test = 200 cases per problem; training-case
+  evaluation = first 10 train cases per problem, frozen learner. One seed (0).
+
+**Summary (plain text).**
+- The new first guess removes the exact shortcut, but SR still has the lowest IC error of all rows: 1.1–1.9 on test
+  (OSSE 1.45–1.91, OSE 1.12–1.24), below the teacher in every setting (teacher OSSE 2.18 / 2.24, OSE 3.85 / 2.51) —
+  including SR-A, which uses neither observations nor gradient (1.84–1.91 OSSE, 1.20–1.24 OSE). Its trajectory error
+  is higher than the teacher's (OSSE 12.0–14.9 vs 9.9–10.6; OSE 15.2–15.8 vs 12.7–13.3).
+- The L-BFGS teacher: OSSE IC error 2.18 (strong) / 2.24 (weak) from a first guess of 5.48. OSE strong barely improves
+  on the first guess (3.85 vs 4.25); OSE weak reaches 2.51 at about twice the gradients (42 vs 20 to target; 65 vs 30
+  runs per case).
+- SO on the shared network does not move from the first guess in any column (test IC error within ±0.15 of the first
+  guess, 4.2–5.6), runs 600–800 iterations per case and almost never reaches the teacher's J (≤ 2 % of cases).
+- UO (hybrid) is worse than the first guess everywhere. Strong: IC error 9.8–50 (C/D 9.8–21, A/B 17–50). Weak: C/D
+  blow up (IC error 700–3500, 201–211 diverged cases in OSE weak, hundreds of forecast blow-ups); training cases show
+  the same, so it is not a generalisation gap. It spends 780–940 iterations per case.
+- UR: A/B (no gradient, no model run) stay at the first guess (4.65–5.49). C/D (20 gradients) reach 4.1–4.7: below
+  the first guess and above the teacher in every setting (OSSE 4.50–4.68 vs teacher 2.18–2.24; OSE strong 4.23–4.24
+  vs first guess 4.25 and teacher 3.85; OSE weak 4.13–4.15 vs teacher 2.51). Among the learners UR-C/D have the
+  trajectory error closest to the teacher
+  (OSSE 11.5–11.7 vs 9.9–10.6; OSE 13.4–13.8 vs 12.7–13.3) and reach 1.01 J*_T in 1–10 % of cases.
+- Training cases (first 10 per problem) show the same pattern as the test split: SR lowest IC error, SO at the first
+  guess, UO above it (weak C/D in the thousands), UR-C/D between the first guess and the teacher.
+
+**Tables** (mean ± std; cost unit g = gradient runs, f = forward runs, n.r. = never reached 1.01 J*_T, [fraction of cases reached]; bu = forecast blow-ups left out of the trajectory error; div. = diverged cases).
+
+#### Test cases (200 per problem): IC error |x0a - x0true|
+
+| module | OSSE strong | OSSE weak | OSE strong | OSE weak |
+|---|---|---|---|---|
+| first guess | 5.48 ± 4.6 | 5.48 ± 4.6 | 4.25 ± 2.5 | 4.25 ± 2.5 |
+| L-BFGS teacher | 2.18 ± 1.8 | 2.24 ± 1.6 | 3.85 ± 2.5 | 2.51 ± 1.4 |
+| SO-A | 5.52 ± 4.5 | 5.48 ± 4.5 | 4.32 ± 2.4 | 4.25 ± 2.4 |
+| SO-B | 5.62 ± 4.5 | 5.46 ± 4.5 | 4.31 ± 2.4 | 4.21 ± 2.5 |
+| SO-C | 5.58 ± 4.6 | 5.58 ± 4.5 | 4.4 ± 2.5 | 4.27 ± 2.4 |
+| SO-D | 5.45 ± 4.5 | 5.46 ± 4.5 | 4.35 ± 2.4 | 4.23 ± 2.4 |
+| SR-A | 1.91 ± 3.4 | 1.84 ± 3.4 | 1.24 ± 1.3 | 1.2 ± 1.4 |
+| SR-B | 1.69 ± 1.8 | 1.56 ± 1.8 | 1.22 ± 0.81 | 1.16 ± 0.82 |
+| SR-C | 1.78 ± 2.9 | 1.85 ± 2.8 | 1.18 ± 1.1 | 1.16 ± 0.96 |
+| SR-D | 1.46 ± 1.7 | 1.45 ± 1.8 | 1.15 ± 0.8 | 1.12 ± 0.76 |
+| UO-A | 50.3 ± 2.3e+02 | 535 ± 1.3e+03 | 39.2 ± 76 | 20.2 ± 13 |
+| UO-B | 28.4 ± 19 | 38.1 ± 49 | 17.3 ± 11 | 20 ± 14 |
+| UO-C | 12.5 ± 9.3 | 2.42e+03 ± 1.9e+03 | 10.6 ± 6.2 | 3.46e+03 ± 2.5e+03 (211 div.) |
+| UO-D | 21.3 ± 21 | 698 ± 1.1e+03 | 9.75 ± 5.4 | 2.59e+03 ± 2.5e+03 (201 div.) |
+| UR-A | 5.48 ± 4.7 | 5.49 ± 4.7 | 4.84 ± 2.7 | 4.8 ± 2.6 |
+| UR-B | 5.42 ± 4.6 | 5.46 ± 4.6 | 4.8 ± 2.6 | 4.65 ± 2.6 |
+| UR-C | 4.54 ± 4.3 | 4.52 ± 4.3 | 4.23 ± 2.2 | 4.13 ± 2.3 |
+| UR-D | 4.5 ± 4.2 | 4.68 ± 4.2 | 4.24 ± 2.2 | 4.15 ± 2.3 |
+
+#### Test cases (200 per problem): trajectory error (window + 5 TU)
+
+| module | OSSE strong | OSSE weak | OSE strong | OSE weak |
+|---|---|---|---|---|
+| first guess | — | — | — | — |
+| L-BFGS teacher | 9.94 ± 3.8 | 10.6 ± 3.5 | 13.3 ± 4.2 | 12.7 ± 3.8 |
+| SO-A | 14.2 ± 4 | 14 ± 3.5 | 15.1 ± 4 | 15.1 ± 4.1 |
+| SO-B | 13.9 ± 4 | 14.1 ± 3.5 | 15.1 ± 4.1 | 15.2 ± 4.1 |
+| SO-C | 13.5 ± 3.8 | 14 ± 3.7 | 15.4 ± 3.9 | 14.9 ± 4.3 |
+| SO-D | 12.9 ± 3.8 | 13.1 ± 3.5 | 14.8 ± 4.2 | 15 ± 4.2 |
+| SR-A | 13.6 ± 3.9 | 14.7 ± 3.6 | 15.8 ± 3.8 | 15.8 ± 3.7 |
+| SR-B | 14.5 ± 3.9 | 14.9 ± 3.5 | 15.7 ± 3.7 | 15.7 ± 3.8 |
+| SR-C | 12.6 ± 3.8 | 13.1 ± 3.8 | 15.3 ± 4 | 15.2 ± 4.1 |
+| SR-D | 12 ± 3.9 | 12.9 ± 3.9 | 15.2 ± 4.1 | 15.5 ± 4.1 |
+| UO-A | 19.3 ± 3.5 (35 bu) | 24.2 ± 66 (348 bu) | 19.3 ± 13 (81 bu) | 19 ± 2.7 |
+| UO-B | 19.2 ± 3.4 (6 bu) | 19.2 ± 3.4 (112 bu) | 20.3 ± 36 (11 bu) | 21.8 ± 44 (29 bu) |
+| UO-C | 16.3 ± 5 | 12.4 ± 4.6 (573 bu) | 16.5 ± 3.8 | 15 ± 8.7 (759 bu) |
+| UO-D | 17.2 ± 4.8 | 20.4 ± 58 (367 bu) | 16.2 ± 4.2 | 23.9 ± 68 (646 bu) |
+| UR-A | 12 ± 4 | 12.3 ± 3.6 | 14.3 ± 4.2 | 14.1 ± 4 |
+| UR-B | 12 ± 3.8 | 12.2 ± 3.6 | 14.5 ± 4.1 | 14.2 ± 3.9 |
+| UR-C | 11.5 ± 3.7 | 11.6 ± 3.5 | 13.8 ± 4.5 | 13.5 ± 4.5 |
+| UR-D | 11.5 ± 3.7 | 11.7 ± 3.5 | 13.8 ± 4.5 | 13.4 ± 4.3 |
+
+#### Test cases (200 per problem): model runs to 1.01 J*_T [fraction reached]
+
+| module | OSSE strong | OSSE weak | OSE strong | OSE weak |
+|---|---|---|---|---|
+| first guess | 0 | 0 | 0 | 0 |
+| L-BFGS teacher | 19.9 ± 17 g [1.00] | 28.8 ± 22 g [1.00] | 20.2 ± 22 g [1.00] | 42 ± 43 g [1.00] |
+| SO-A | 292 ± 2.9e+02 f [0.01] | 394 ± 3.2e+02 f [0.01] | 590 ± 2.5e+02 f [0.02] | 657 ± 0 f [0.00] |
+| SO-B | 285 ± 2.5e+02 f [0.01] | 458 ± 2.7e+02 f [0.01] | 539 ± 2.9e+02 f [0.02] | n.r. |
+| SO-C | 371 ± 3e+02 g [0.01] | 3 ± 0 g [0.00] | 428 ± 2.8e+02 g [0.02] | 539 ± 0 g [0.00] |
+| SO-D | 281 ± 3e+02 g [0.01] | 5 ± 0 g [0.00] | 547 ± 2.9e+02 g [0.02] | 347 ± 0 g [0.00] |
+| SR-A | 0 ± 0 g [0.02] | 0 ± 0 g [0.02] | 0 ± 0 g [0.02] | 0 ± 0 g [0.02] |
+| SR-B | 0 ± 0 g [0.03] | 0 ± 0 g [0.03] | 0 ± 0 g [0.04] | 0 ± 0 g [0.02] |
+| SR-C | 11.4 ± 5.3 g [0.10] | 5.67 ± 4.6 g [0.02] | 12.1 ± 4.9 g [0.05] | 8.93 ± 3.7 g [0.01] |
+| SR-D | 11 ± 5.7 g [0.10] | 5.37 ± 4 g [0.02] | 11.1 ± 4.9 g [0.05] | 11.5 ± 5.6 g [0.02] |
+| UO-A | 60.3 ± 1.1e+02 f [0.04] | 28.2 ± 44 f [0.05] | 187 ± 1.6e+02 f [0.12] | 188 ± 1.4e+02 f [0.08] |
+| UO-B | 85.1 ± 1.4e+02 f [0.04] | 67.3 ± 1.2e+02 f [0.05] | 217 ± 2.1e+02 f [0.10] | 93.4 ± 81 f [0.08] |
+| UO-C | 190 ± 2e+02 g [0.18] | 113 ± 1.2e+02 g [0.10] | 172 ± 2e+02 g [0.21] | 83.8 ± 57 g [0.06] |
+| UO-D | 99.7 ± 1.5e+02 g [0.19] | 71.8 ± 67 g [0.12] | 170 ± 1.8e+02 g [0.23] | 49 ± 48 g [0.09] |
+| UR-A | 0 ± 0 g [0.03] | 0 ± 0 g [0.03] | 0 ± 0 g [0.11] | 0 ± 0 g [0.07] |
+| UR-B | 0 ± 0 g [0.02] | 0 ± 0 g [0.03] | 0 ± 0 g [0.12] | 0 ± 0 g [0.07] |
+| UR-C | 11 ± 5.3 g [0.08] | 6.95 ± 4.8 g [0.03] | 11.3 ± 5.4 g [0.10] | 10.3 ± 5.8 g [0.01] |
+| UR-D | 11 ± 5.3 g [0.08] | 10.3 ± 6.1 g [0.03] | 11.7 ± 5.5 g [0.10] | 11.2 ± 5.9 g [0.01] |
+
+#### Test cases (200 per problem): model runs per case, fwd / bwd
+
+| module | OSSE strong | OSSE weak | OSE strong | OSE weak |
+|---|---|---|---|---|
+| first guess | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| L-BFGS teacher | 27 / 27 | 43 / 43 | 30 / 30 | 65 / 65 |
+| SO-A | 680 / 0 | 793 / 0 | 756 / 0 | 772 / 0 |
+| SO-B | 789 / 0 | 830 / 0 | 705 / 0 | 703 / 0 |
+| SO-C | 643 / 643 | 712 / 712 | 778 / 778 | 662 / 662 |
+| SO-D | 766 / 766 | 765 / 765 | 802 / 802 | 621 / 621 |
+| SR-A | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| SR-B | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| SR-C | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+| SR-D | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+| UO-A | 894 / 0 | 921 / 0 | 874 / 0 | 899 / 0 |
+| UO-B | 909 / 0 | 926 / 0 | 863 / 0 | 897 / 0 |
+| UO-C | 843 / 843 | 938 / 938 | 781 / 781 | 841 / 841 |
+| UO-D | 880 / 880 | 911 / 911 | 785 / 785 | 823 / 823 |
+| UR-A | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| UR-B | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| UR-C | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+| UR-D | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+
+#### Training cases (first 10 per problem): IC error |x0a - x0true|
+
+| module | OSSE strong | OSSE weak | OSE strong | OSE weak |
+|---|---|---|---|---|
+| first guess | 4.35 ± 4.4 | 4.35 ± 4.4 | 4.13 ± 2.1 | 4.13 ± 2.1 |
+| L-BFGS teacher | 2.14 ± 1.5 | 2.18 ± 1.4 | 4.11 ± 2.7 | 2.55 ± 1 |
+| SO-A | 4.4 ± 4.3 | 4.35 ± 4.3 | 4.11 ± 2 | 4.11 ± 2 |
+| SO-B | 4.57 ± 4.4 | 4.32 ± 4.4 | 4.23 ± 2.1 | 4.06 ± 2 |
+| SO-C | 4.59 ± 4.4 | 4.41 ± 4.3 | 4.35 ± 2 | 4.12 ± 2.1 |
+| SO-D | 4.31 ± 4.3 | 4.37 ± 4.3 | 4.17 ± 2 | 4.17 ± 2.1 |
+| SR-A | 1.9 ± 2 | 1.63 ± 1.7 | 1.17 ± 1 | 1.08 ± 1 |
+| SR-B | 1.42 ± 0.68 | 1.35 ± 0.78 | 1.01 ± 0.51 | 1.04 ± 0.54 |
+| SR-C | 1.59 ± 1.4 | 1.31 ± 0.75 | 1.15 ± 0.89 | 0.965 ± 0.62 |
+| SR-D | 1.18 ± 0.53 | 1.19 ± 0.72 | 1.22 ± 0.65 | 0.993 ± 0.53 |
+| UO-A | 76.6 ± 2.7e+02 | 163 ± 6.8e+02 | 42 ± 83 | 19.6 ± 12 |
+| UO-B | 25.3 ± 16 | 24.4 ± 20 | 17.2 ± 10 | 20.9 ± 16 |
+| UO-C | 10.8 ± 7.7 | 2.52e+03 ± 1.8e+03 | 11 ± 6.1 | 3.51e+03 ± 2.6e+03 (11 div.) |
+| UO-D | 15.5 ± 11 | 667 ± 1.1e+03 | 9.61 ± 5.2 | 2.84e+03 ± 2.7e+03 (10 div.) |
+| UR-A | 4.32 ± 4.5 | 4.33 ± 4.5 | 4.67 ± 2.6 | 4.59 ± 2.4 |
+| UR-B | 4.2 ± 4.5 | 4.27 ± 4.5 | 4.44 ± 2.7 | 4.37 ± 2.5 |
+| UR-C | 3.35 ± 3.9 | 3.23 ± 3.8 | 4.17 ± 2 | 4.14 ± 2 |
+| UR-D | 3.36 ± 4 | 3.41 ± 3.8 | 4.29 ± 2 | 3.9 ± 2 |
+
+#### Training cases (first 10 per problem): trajectory error (window + 5 TU)
+
+| module | OSSE strong | OSSE weak | OSE strong | OSE weak |
+|---|---|---|---|---|
+| first guess | — | — | — | — |
+| L-BFGS teacher | 10.7 ± 3.8 | 11.4 ± 3.8 | 13.7 ± 3.6 | 13.3 ± 3.5 |
+| SO-A | 13.8 ± 3.6 | 14 ± 3 | 16.1 ± 3.3 | 15.6 ± 3.5 |
+| SO-B | 13.2 ± 3.8 | 13.5 ± 3.3 | 15.6 ± 3.6 | 15.5 ± 3.8 |
+| SO-C | 13.6 ± 3.1 | 13.8 ± 3.4 | 15.7 ± 3.6 | 15.1 ± 3.9 |
+| SO-D | 12.4 ± 3.3 | 13.2 ± 3.6 | 15.2 ± 3.8 | 15.3 ± 3.4 |
+| SR-A | 13.7 ± 3.6 | 14.3 ± 3 | 16.7 ± 2.8 | 16.1 ± 3.3 |
+| SR-B | 15.2 ± 3.6 | 15.3 ± 3.5 | 15.9 ± 3.6 | 16.4 ± 3.1 |
+| SR-C | 12.8 ± 3.4 | 13 ± 3.3 | 15.7 ± 3.2 | 16.3 ± 3.5 |
+| SR-D | 12.4 ± 3.7 | 12.8 ± 3.7 | 16.1 ± 3.4 | 16.3 ± 3.5 |
+| UO-A | 20 ± 3 (4 bu) | 18.5 ± 3.2 (17 bu) | 19 ± 2.1 (5 bu) | 18.9 ± 2.1 |
+| UO-B | 19.6 ± 3.1 | 18.5 ± 3.7 (2 bu) | 18.7 ± 2.7 (2 bu) | 18.9 ± 2.7 (1 bu) |
+| UO-C | 16.4 ± 4 | 11.9 ± 3.1 (29 bu) | 16.6 ± 3.6 | 14.1 ± 4.8 (36 bu) |
+| UO-D | 16.7 ± 4.1 | 17.6 ± 4.7 (18 bu) | 16.4 ± 3.9 | 18.4 ± 7.5 (33 bu) |
+| UR-A | 11.4 ± 3.8 | 12.4 ± 2.8 | 14.6 ± 4 | 14.4 ± 3.6 |
+| UR-B | 11.1 ± 3.4 | 11.6 ± 3 | 15.1 ± 4.1 | 14.6 ± 3.5 |
+| UR-C | 11.4 ± 3.5 | 10.7 ± 3.3 | 13.7 ± 4.1 | 14.2 ± 4.2 |
+| UR-D | 11.5 ± 3.1 | 11 ± 3 | 14.1 ± 4.2 | 14.1 ± 4.3 |
+
+#### Training cases (first 10 per problem): model runs to 1.01 J*_T [fraction reached]
+
+| module | OSSE strong | OSSE weak | OSE strong | OSE weak |
+|---|---|---|---|---|
+| first guess | 0 | 0 | 0 | 0 |
+| L-BFGS teacher | 13.8 ± 7.8 g [1.00] | 22 ± 8.6 g [1.00] | 26.2 ± 23 g [1.00] | 56 ± 51 g [1.00] |
+| SO-A | n.r. | n.r. | n.r. | n.r. |
+| SO-B | n.r. | n.r. | 990 ± 0 f [0.02] | n.r. |
+| SO-C | n.r. | n.r. | 107 ± 95 g [0.03] | n.r. |
+| SO-D | n.r. | n.r. | 449 ± 3e+02 g [0.05] | n.r. |
+| SR-A | n.r. | n.r. | n.r. | 0 ± 0 g [0.02] |
+| SR-B | 0 ± 0 g [0.02] | n.r. | 0 ± 0 g [0.02] | 0 ± 0 g [0.02] |
+| SR-C | 10.9 ± 5.6 g [0.13] | n.r. | 9 ± 1.6 g [0.07] | n.r. |
+| SR-D | 8.56 ± 4.1 g [0.15] | n.r. | 12.5 ± 3.5 g [0.03] | n.r. |
+| UO-A | n.r. | n.r. | 137 ± 1.1e+02 f [0.10] | 152 ± 1.8e+02 f [0.07] |
+| UO-B | n.r. | n.r. | 189 ± 2.1e+02 f [0.15] | 148 ± 1.8e+02 f [0.07] |
+| UO-C | 142 ± 1.4e+02 g [0.27] | 57 ± 43 g [0.12] | 226 ± 2.2e+02 g [0.20] | 58.5 ± 0.5 g [0.04] |
+| UO-D | 100 ± 1.3e+02 g [0.27] | 39 ± 31 g [0.10] | 127 ± 1.1e+02 g [0.32] | 19.8 ± 4.3 g [0.08] |
+| UR-A | n.r. | n.r. | 0 ± 0 g [0.17] | 0 ± 0 g [0.07] |
+| UR-B | n.r. | n.r. | 0 ± 0 g [0.13] | n.r. |
+| UR-C | 14.9 ± 4 g [0.15] | 11.5 ± 1.5 g [0.05] | 8.29 ± 4.8 g [0.12] | n.r. |
+| UR-D | 12 ± 3.2 g [0.13] | n.r. | 10.3 ± 6.3 g [0.10] | 15.5 ± 1.5 g [0.03] |
+
+#### Training cases (first 10 per problem): model runs per case, fwd / bwd
+
+| module | OSSE strong | OSSE weak | OSE strong | OSE weak |
+|---|---|---|---|---|
+| first guess | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| L-BFGS teacher | 20 / 20 | 34 / 34 | 38 / 38 | 81 / 81 |
+| SO-A | 586 / 0 | 728 / 0 | 755 / 0 | 807 / 0 |
+| SO-B | 665 / 0 | 833 / 0 | 748 / 0 | 774 / 0 |
+| SO-C | 685 / 685 | 626 / 626 | 745 / 745 | 701 / 701 |
+| SO-D | 725 / 725 | 688 / 688 | 860 / 860 | 615 / 615 |
+| SR-A | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| SR-B | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| SR-C | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+| SR-D | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+| UO-A | 927 / 0 | 955 / 0 | 856 / 0 | 912 / 0 |
+| UO-B | 906 / 0 | 856 / 0 | 881 / 0 | 899 / 0 |
+| UO-C | 852 / 852 | 920 / 920 | 852 / 852 | 832 / 832 |
+| UO-D | 873 / 873 | 970 / 970 | 803 / 803 | 830 / 830 |
+| UR-A | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| UR-B | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| UR-C | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+| UR-D | 20 / 20 | 20 / 20 | 20 / 20 | 20 / 20 |
+
+**Caveats.** One seed (0). Q on the lower grid edge for L1/F1 and F2/E2 (the chi2 optimum may be smaller). SR is
+trained on the truth (the L1 truth in the OSE: flagged). UO differs from the §1–7 UO in network and step-size law, so
+its rows are not comparable with §2–3. The OSE strong teacher gains little over the first guess (3.85 vs 4.25), which
+bounds every J-minimising row there. 46 UO training-case runs first failed on sl-mee-br-209 (Python environment not
+reachable on that node) and were re-run elsewhere; no run failed for a code reason.
+
+**Reproducibility.** Data: `python src/m9_fg_data.py`. Grid v2 is active when M9_OBS ends with `_fg`
+(src/dameta/meta/m9_grid.py). Campaign: `sbatch --nodelist=sl-mee-br-<N> src/scripts/m9_campaign.sh <root> <name> ose osse`
+(env M9_OBS=_o40_fg, M9_NTRAIN=10; watchdog state tmp/logs/m9/campaign_<name>/). Reports: `M9_OBS=_o40_fg python
+src/report_m9_summary.py <osse|ose> [strong|weak]`, `python src/report_m9.py <osse|ose>`.

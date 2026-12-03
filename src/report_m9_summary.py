@@ -128,8 +128,9 @@ def table(split, scope, title) -> list:
             fw, bw = np.concatenate(a["fwd"]), np.concatenate(a["bwd"])
             # ‡ = timer includes diagnostic true gradients not needed by the method: greedy runner (SO/UO-A/B, one per
             # iteration) and gradient-free rollouts (SR/UR-A/B: run_meta_a diag=True, one per step)
-            flag = " ‡" if name in CELLS and (CELLS[name][0] in GREEDY_RUNNER or (CELLS[name][0] == "unroll"
-                                                                             and name[-1] in "AB")) else ""
+            # (grid v2: greedy-runner cells with gradient input, C/D, use their own gradient: no extra diagnostic)
+            flag = " ‡" if name in CELLS and name[-1] in "AB" and (CELLS[name][0] in GREEDY_RUNNER
+                                                                    or CELLS[name][0] == "unroll") else ""
             comp = f"{ms(fw)} | {ms(bw)} | {1e3 * a['wall'] / max(fw.size, 1):.3g}{flag}"
         out.append(f"| {label} | {inp} | {ms(ic)} | {trs} | {cost} | {comp} | {a['n']}{div} |")
     return out + [""]

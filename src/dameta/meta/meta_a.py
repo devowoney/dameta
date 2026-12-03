@@ -38,6 +38,9 @@ inference stays truth-free):
     state_sum  the same averaged over the iterates m = 1..K
 In weak constraint only the x0 block has a truth (eta is free). Best epoch on the same loss over val cases (val truth:
 selection only, never test). With use_grad False and no observation input the training needs no model run at all.
+
+loss="raw" (M9 grid v2, pilot 2026-12-02: "UR should just minimise J itself"): mean_cases J(x^K), no J(x^0)
+normalisation (the best epoch is selected on the same raw mean over val cases).
 """
 
 import copy
@@ -67,7 +70,7 @@ class UnrollConfig:
     batch: int = 100
     grad_clip: float = 1.0
     seed: int = 0
-    loss: str = "final"              # final: J(x^K)/J(x^0) | sum: mean_m J(x^m)/J(x^0), m = 1..K (rewards fast descent)
+    loss: str = "final"              # raw: mean J(x^K) (grid v2, no J(x^0) normalisation) | final: J(x^K)/J(x^0) | sum: mean_m J(x^m)/J(x^0), m = 1..K (rewards fast descent)
                                      # | state: |x0^K - x0_true|^2 / std^2 | state_sum: mean over m (M9, supervised)
     base: str = "none"               # none | lbfgs (ICE cell 3: move = L-BFGS direction of own moves + correction)
     safeguard: str = "none"          # none | backtrack (base lbfgs: reject + halve a move whose J did not decrease)
@@ -186,6 +189,8 @@ class LearnedOptimization:
         with torch.no_grad():
             j0 = cost(*cost.unpack(x0))
         r = self.unroll(cost, x0, train=True)
+        if kind == "raw":                                        # grid v2 (pilot 2026-12-02): minimise J itself
+            return cost(*cost.unpack(r["x"])).mean()
         if getattr(self.cfg, "loss", "final") == "sum":
             jm = torch.stack([cost(*cost.unpack(xm)) for xm in r["x_graph"]], 1)       # [n, K]
             return (jm / j0.clamp_min(TINY)[:, None]).mean()

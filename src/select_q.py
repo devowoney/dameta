@@ -39,6 +39,7 @@ def main():
           "scalar observations; pick = median closest to 1.",
           ""]
     for tag, (ddir, bg, _, models) in STAGES.items():
+        bg = {"L1": "f1", "F1": "e1", "F2": "e2"}[tag] if SFX.endswith("_fg") else bg   # M9 grid v2 first guess
         ddir += SFX
         out = {}
         grid_q = sorted(Q_GRID + Q_EXTRA.get(tag, []))

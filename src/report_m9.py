@@ -53,6 +53,8 @@ def ms(a) -> str:
 
 def to_target(ds, j_star, variant):
     """Per-case model runs until J <= 1.01 J* (NaN = not reached) and its unit."""
+    if variant in FWD_VARIANTS and "n_grad_evals" in ds and int(ds.n_grad_evals.max()) > 0:
+        variant = "gradient-input greedy"           # grid v2: student_free / greedy with grad input = gradient units
     hit = ds.J_iter.values <= 1.01 * j_star[:, None]
     k = np.where(hit.any(1), hit.argmax(1), -1)
     if "fwd_cum" in ds:

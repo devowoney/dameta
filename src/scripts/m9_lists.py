@@ -52,7 +52,10 @@ PAT = "full"
 # src/make_obs_gap.py --k 2: same truth / noise draws on the kept times / x_b / static B x 4 / lr, Q chi2-re-tuned for
 # 40-step intervals). OBS = data-folder suffix and output tag; M9_OBS="" -> the earlier 9-obs configuration.
 OBS = os.environ.get("M9_OBS", "_o40")
-TRUTH = {"L1": (f"tmp/data{OBS}", "l1"), "F1": (f"tmp/data_tF1{OBS}", "f1"), "F2": (f"tmp/data_tF2{OBS}", "f2")}
+# shared first guess per truth: the truth model's forecast (M8-R, first table) or, with the "_fg" data (grid v2, pilot
+# 2026-12-02, src/m9_fg_data.py), an IMPERFECT model's forecast: L1 <- F1, F1 <- E1, F2 <- E2
+_FG = {"L1": "f1", "F1": "e1", "F2": "e2"} if OBS.endswith("_fg") else {"L1": "l1", "F1": "f1", "F2": "f2"}
+TRUTH = {t: (f"tmp/data{'' if t == 'L1' else '_t' + t}{OBS}", _FG[t]) for t in ("L1", "F1", "F2")}
 
 
 def grp(truth: str) -> str:
@@ -63,7 +66,7 @@ FAMILY = {"F1": ("f1", "e1", "e1b"), "F2": ("f2", "e2", "e2b")}
 
 def schemes(truth, model):
     """Perfect model in the OSSE (model = the truth model): strong only (Q = 0)."""
-    return ("strong",) if truth != "L1" and model == TRUTH[truth][1] else ("strong", "weak")
+    return ("strong",) if truth != "L1" and model == truth.lower() else ("strong", "weak")   # truth model (not the first-guess model, grid v2)
 
 
 SCOPES = {
@@ -125,6 +128,26 @@ def train_eval_lines(scope, cells=ACTIVE_CELLS):
                         f"n_cases={N_TRAIN_EVAL}")
                 out.append(run(base, f"_{cell}_s{s}", f"{grp(truth)}_{model}_{con}_{pat}",
                                f" checkpoint={ckpt(truth, model, con, f'_{cell}_s{s}')}", split="train"))
+    return out
+
+
+def qtune_lines(scope):
+    """chi2 tuning of Q = q I per (truth, model) with the shared first guess of the data (src/select_q.py reads
+    tmp/results/m8r/qtune<OBS>/<truth>/q<q>/<model>/bice_weak_full_lbfgs_wolfe_lr1_train.nc): weak L-BFGS,
+    50 TRAIN cases, q grid of M8-R (+ edge extension for L1)."""
+    from m8_lists import Q_EXTRA, Q_GRID
+    out = []
+    for truth, model, con, pat in SCOPES[scope]:
+        if con != "weak":
+            continue
+        ddir, bg = TRUTH[truth]
+        for q in sorted(Q_GRID + Q_EXTRA.get(truth, [])):
+            name = f"qtune_{truth}_{model}_q{q:g}{OBS}"
+            out.append(f"python src/run_4dvar_v2.py model={model} constraint=weak pattern={pat} method=lbfgs_wolfe "
+                       f"lr=1 split=train n_cases=50 data_dir=${{PWD}}/{ddir} background={bg} background_cov=static "
+                       f"cost.q=null cost.sigma_q={q ** 0.5:.10g} "
+                       f"out_dir=tmp/results/m8r/qtune{OBS}/{truth}/q{q:g}/{model} hydra.run.dir=tmp/hydra/m9/{name} "
+                       f"> tmp/logs/m9/{name}.log 2>&1")
     return out
 
 
@@ -232,7 +255,7 @@ if __name__ == "__main__":
     stage, scope = sys.argv[1], sys.argv[2]
     n_jobs = int(sys.argv[3]) if len(sys.argv) > 3 else 12
     sel = sys.argv[4].split(",") if len(sys.argv) > 4 else None    # cells selected after inference (seeds, transfer)
-    make = {"pairs": pairs_lines, "ref": ref_lines, "cells": cell_lines,
+    make = {"qtune": qtune_lines, "pairs": pairs_lines, "ref": ref_lines, "cells": cell_lines,
             "cells_seeds": lambda sc: cell_lines(sc, sel or ACTIVE_CELLS, tuple(s for s in SEEDS if s not in CELL_SEEDS)),
             "cells_e": lambda sc: cell_lines(sc, sel or DEFERRED_CELLS),      # pilot 2026-12-01: SO-E only first
             "train_eval": lambda sc: train_eval_lines(sc, sel or ACTIVE_CELLS),

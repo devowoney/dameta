@@ -130,6 +130,14 @@ greedy:                       # M5 cell 3: free update without gradient, online 
   select_k: 10
   seed: 0
   n_val: 100
+  use_grad: false             # M9 grid v2: gradient input (data), 1 gradient / iteration at inference
+  loss: ratio                 # ratio: J(x - Delta) / J(x) | raw: J(x - Delta) | hybrid (M9 grid v2, UO)
+  w_perf_delta: 2.5            # hybrid loss (UO row, M9 grid v2): unsupervised-delta weights
+  w_align: 0.1
+  lambda_reg: 1.0e-4
+  teacher_method: lbfgs_wolfe  # hybrid: teacher step, training only
+  teacher_lr: 1.0
+  select_stat: median          # median | q90 (best epoch)
 
 unroll:                       # learned optimization (M5 cells 5 = use_grad true / 7 = use_grad false)
   K: 20                       # fixed step budget (sweep {5, 10, 20, 50})

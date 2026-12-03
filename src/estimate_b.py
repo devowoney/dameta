@@ -56,6 +56,9 @@ def main():
                "innov_mean": d.mean(0).tolist(), "n": int(len(d)), "split": a.split,
                "sigma_o2": float(ds.attrs["sigma_o2"]), "convention": "E[d d^T] - R, eig floor 1% tr/3"}
         for sp in ("train", "val", "test", "test_ood"):
+            if not (d_dir / f"l63v2_{sp}_seed{a.seed}.nc").exists():     # OSSE folders have no test_ood split
+                res[f"chi2_mean_{sp}"] = float("nan")
+                continue
             xt = xr.load_dataset(d_dir / f"l63v2_{sp}_seed{a.seed}.nc").x_true.values[:, 0]
             e = xr.load_dataset(d_dir / f"l63v2_{sp}_seed{a.seed}_bg_{m}.nc").x0_b.values - xt
             res[f"chi2_mean_{sp}"] = float(chi2(e, b).mean())

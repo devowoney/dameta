@@ -11,6 +11,10 @@ the greedy / rollout cells, in state units:
 
 Best epoch = lowest median relative error on val-IC teacher pairs. Inference = run_greedy (frozen, classical stopping
 rule): one FORWARD run per iteration (J for the stopping rule, n_fwd_evals), no gradient evaluation.
+
+M9 grid v2 (pilot 2026-12-02: one architecture for every cell): use_grad=True replaces delta_exact in columns C / D
+with this SAME free-update network + the standardised gradient of the teacher pair as input (g_std = g / RMS, as the
+rollout cells); inference 1 gradient / iteration (run_greedy, use_grad).
 """
 
 import copy
@@ -47,7 +51,7 @@ class StudentFree(GreedyOptimizer):
     def _rel(self, p: dict, i) -> torch.Tensor:
         """Per-pair relative error of the predicted update (Delta_hat = -delta) vs the teacher update."""
         obs = None if p.get("obs") is None else p["obs"][i]
-        pred = -self.delta(p["x"][i], p["k"][i], obs)
+        pred = -self.delta(p["x"][i], p["k"][i], obs, p["g"][i] if self.net.use_grad else None)
         t = p["target"][i]
         return (pred - t).pow(2).sum(1) / t.pow(2).sum(1).clamp_min(TINY)
 
@@ -99,7 +103,7 @@ class StudentFree(GreedyOptimizer):
 
 def build_student_free(d: int, cfg: StudentFreeConfig, ctrl_mean, ctrl_std, n_obs: int) -> StudentFree:
     torch.manual_seed(cfg.seed)
-    net = FreeUpdateNet(d, use_grad=False, d_obs=2 * n_obs * 3 if cfg.obs_input else 0, hidden=cfg.hidden,
+    net = FreeUpdateNet(d, use_grad=cfg.use_grad, d_obs=2 * n_obs * 3 if cfg.obs_input else 0, hidden=cfg.hidden,
                         n_layers=cfg.n_layers, output_scale=cfg.output_scale)
     return StudentFree(net.to(ctrl_mean.dtype), cfg, ctrl_mean, ctrl_std)
 

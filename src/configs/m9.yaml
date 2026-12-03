@@ -55,6 +55,14 @@ student_free:                                  # M9 supervised student WITHOUT g
   batch: 100
   episode_iters: 100
   select_k: 10
+  use_grad: false                              # M9 grid v2 (columns C / D): gradient input
+  loss: ratio                                  # (GreedyConfig fields below: unused by the supervised fit)
+  w_perf_delta: 2.5            # hybrid loss (UO row, M9 grid v2): unsupervised-delta weights
+  w_align: 0.1
+  lambda_reg: 1.0e-4
+  teacher_method: lbfgs_wolfe  # hybrid: teacher step, training only
+  teacher_lr: 1.0
+  select_stat: median          # median | q90 (best epoch)
 
 learned_grad:
   surrogate_emulator: e1_d10w8d1               # Jacobian supervision: the family's GOOD emulator (F1, E1 -> e1;
