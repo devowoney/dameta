@@ -511,3 +511,261 @@ evaluation (first 10 train cases / problem) as UO-C. Cell key UO-Ca.
 
 First guess (training cases): IC error 4.35 ± 4.4 (OSSE), 4.13 ± 2.1 (OSE). g = gradient runs; bu = forecast blow-ups
 left out of the trajectory error; div. = diverged cases. One seed.
+
+## 10. Physical consistency of the analysed initial condition — classical 4D-Var vs meta learners, by framework and configuration [2026-12-05]
+
+Sources (m9-meta-4dv worktree, M9_OBS=_o40_fg): tmp/results/m9/m9_phys_frameworks_o40_fg{,_strong,_weak}.md
+(src/report_m9_phys.py, mode `frameworks`), per-problem values m9_phys_{osse,ose}_o40_fg_<group>_problems.csv; pooled
+OSSE / OSE tables m9_phys_{osse,ose}_o40_fg{,_strong,_weak}.md (+ _cases.csv). Records: the current M9 test records
+(m9_full_tables_o40_fg.md: SO-C/D/E and UO-C/D/E = grid v3; SR, SO-A/B, UO-A/B, UO-C(a), UO-C(y), UR-* = grid v2) and
+the classical references ref/<model>/bice_*_{gd,adagrad,adam,lbfgs_wolfe}_lr*_test.nc (exact adjoint, M8 learning
+rates). Post-hoc diagnostics on the stored analyses; no optimisation was re-run. Seed 0.
+
+### Summary
+- **Classical 4D-Var analyses lie off the attractor, whatever the optimizer.** At t0 the analyses of L-BFGS, Adam,
+  Adagrad and GD are 0.75–1.2 (median) from the truth-model attractor in every group, against 0.022–0.025 for the true
+  state (sampling floor) and 0.072–0.081 for the first guess. 14–24 % (mean) of the squared increment points normal to
+  the local attractor sheet, against 0.5–0.9 % for the ideal increment x_true − x_b.
+- **The offset is a property of the 4D-Var minimum, not of model error.** It is the same with a perfect model
+  (L-BFGS 0.82, median) as with strong misspecification (F2, 1.0) or a bad emulator (0.89–0.94). Adam converges to the
+  L-BFGS analysis (median separation 0.03–0.11) and inherits it; GD and Adagrad stop elsewhere (median separation
+  0.07–2.2; teacher's J reached in 21–69 % of cases) and show the same offset and normal fraction.
+- **Model error shows in the distance of the TRUE state to the estimation model's attractor**, which grows 3–5× from
+  the good to the bad configuration: good / bad emulator 0.067 / 0.31 (OSSE) and 0.18 / 0.47 (OSE), F1 / F2
+  0.088 / 0.46 (medians). With a bad model, the true state itself is off the attractor of the model that runs the window
+  and the forecast.
+- **Meta learners.** The imitating learner SO-E reproduces the teacher's analysis and therefore its offset (0.82–0.88);
+  its agreement with the teacher degrades with model error (teacher's J reached in 99 % of cases with F1, 60 % with F2).
+  Learners closer to the attractor than the teacher (UO-C/D/E, SO-D, UR-C/D: 0.16–0.76) stop before the 4D-Var minimum
+  (teacher's J reached in 3–59 % of cases) with 1.5–6× shorter increments: their proximity reflects an incomplete
+  descent, not a more physical update. SR, trained on the true state, produces increments tangent to the attractor
+  (normal fraction 0.3–0.6 %, median) in every group.
+- **Genuinely unphysical analyses** come from two groups: the unstable unsupervised cells (UO-A, UO-B: 6–72 % of the
+  analyses outside the L63 trapping ball, i.e. states the dynamics can never reach; UO-C(a), UO-C(y): 0–50 %; medians
+  1.6–34 off the attractor), and the gradient-free A/B cells, whose small increments have random or attractor-normal
+  directions (UR-A: 85 % normal, median, with the perfect model) and no consistent x–y coupling (ρ_xy of the increments
+  from −0.96 to 0.92 across groups).
+
+### 10.1 Methods
+**Quantities (t0 only).** x_b first guess, x0_a analysis, x_t = x_true(t0); increment d = x0_a − x_b; analysis error
+e = x0_a − x_t; ideal (truth) increment d* = x_t − x_b.
+- *Distance to the attractor.* D_true = Euclidean distance of x0_a to the nearest point of a 10⁶-point cloud of the
+  TRUTH model's attractor (L63 with the parameters of the data: L1 in the OSE, F1 / F2 in the OSSE); D_est = the same
+  for the ESTIMATION model (the 4D-Var model: F1, F2, E1, E2, E1b or E2b). Clouds: 100 trajectories started from the
+  val-split true states, 2000 steps discarded, 20 000 steps kept every second step (k-d tree); every trajectory stayed
+  bounded for every model, including the bad emulators. Reference rows: the true state (D_true = sampling floor) and
+  the first guess. *Trapping ball*: fraction of analyses with x² + y² + (z − σ − ρ)² > R², R² = β²(σ + ρ)² / (4(β − 1))
+  (truth parameters); the whole truth cloud lies inside, so an analysis outside is unreachable by the true dynamics.
+- *Local sheet split.* The L63 attractor is locally a near-planar sheet: covariance of the 64 truth-attractor points
+  nearest to x_b, normal n = eigenvector of the smallest eigenvalue (planarity λ₃/λ₂ median 2–5 × 10⁻⁵, q90 0.05–0.15;
+  neighbourhood radius ≈ 0.22). n_frac = ⟨d, n⟩² / |d|² (0 = along the attractor, 1 = straight off it, 1/3 on average
+  for a random direction).
+- *Correlation structure.* Per problem, the 3 × 3 correlation over the 200 test cases of the increments d and of the
+  errors e; off-diagonals and RMS off-diagonal distance to the references B (static, ρ_xy ≈ 0.72), truth-model attractor
+  (ρ_xy 0.88), estimation-model attractor (0.86–0.90) and truth increments d* (0.66–0.69). By the (x, y) → (−x, −y)
+  symmetry of L63, ρ_xz ≈ ρ_yz ≈ 0 on the attractor, so only ρ_xy is informative at this global level.
+- *Convergence context.* |x0_a − x0_a(teacher)| (distance to the L-BFGS analysis of the same case), fraction of cases
+  with final J ≤ 1.01 J*_T (J*_T = teacher's final J), increment length |d|.
+
+**Groups (model rectangle, src/configs/models.yaml).** Model specification (Problem 1): physical L63 with wrong
+parameters, good = F1 (ε = 0.03), bad = F2 (ε = 0.18). Model approximation (Problem 2): good = emulators E1, E2; bad =
+E1b, E2b. In the OSSE the F models are the truth model, so the OSSE specification group is the perfect-model reference
+(strong constraint only). Seven groups: OSSE perfect model (2 problems, 400 cases), OSSE good / bad emulators (4
+problems each, strong + weak, 800 cases), OSE F1 / F2 (2 problems each, 400 cases), OSE good / bad emulators (4
+problems each, 800 cases). Statistics: mean ± std [median] over the pooled cases (same cases in every row);
+correlations: mean ± std over the problems of the group. Diverged cases (non-finite final J or x0_a) are excluded and
+counted. Weak constraint: the initial condition only (η not assessed).
+
+### 10.2 Results
+
+**Table 10.1 — Distance of the analysis to the truth-model attractor at t0, D_true: mean ± std [median].**
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| true state (floor) | 0.036 ± 0.076 [0.025] | 0.036 ± 0.076 [0.025] | 0.036 ± 0.076 [0.025] | 0.051 ± 0.21 [0.022] | 0.051 ± 0.21 [0.022] | 0.051 ± 0.21 [0.022] | 0.051 ± 0.21 [0.022] |
+| first guess | 0.10 ± 0.11 [0.072] | 0.10 ± 0.11 [0.072] | 0.10 ± 0.11 [0.072] | 0.12 ± 0.22 [0.081] | 0.12 ± 0.22 [0.081] | 0.12 ± 0.22 [0.081] | 0.12 ± 0.22 [0.081] |
+| **L-BFGS (teacher)** | 1.06 ± 0.92 [0.82] | 1.08 ± 0.90 [0.86] | 1.15 ± 0.94 [0.89] | 1.03 ± 0.77 [0.87] | 1.29 ± 1.1 [1.0] | 1.16 ± 1.0 [0.89] | 1.22 ± 1.1 [0.94] |
+| Adam | 1.06 ± 0.94 [0.82] | 1.12 ± 1.0 [0.88] | 1.18 ± 1.1 [0.90] | 1.02 ± 0.76 [0.88] | 1.32 ± 1.2 [1.0] | 1.13 ± 1.1 [0.83] | 1.19 ± 1.2 [0.87] |
+| Adagrad | 1.22 ± 1.2 [0.85] | 1.27 ± 1.3 [0.86] | 1.34 ± 1.5 [0.90] | 0.96 ± 0.84 [0.80] | 1.10 ± 1.1 [0.78] | 1.19 ± 1.5 [0.75] | 1.20 ± 1.3 [0.80] |
+| GD | 2.41 ± 4.8 [1.1] | 1.35 ± 1.9 [0.80] | 2.04 ± 22 [0.82] | 2.29 ± 3.1 [1.2] | 2.38 ± 9.1 [0.84] | 1.26 ± 1.8 [0.75] | 1.44 ± 1.7 [0.89] |
+| SO-E | 1.07 ± 0.93 [0.82] | 1.07 ± 0.89 [0.86] | 1.12 ± 0.94 [0.87] | 1.03 ± 0.78 [0.88] | 1.22 ± 1.1 [0.87] | 1.11 ± 1.0 [0.84] | 1.19 ± 1.2 [0.88] |
+| UO-E | 0.97 ± 0.83 [0.76] | 0.91 ± 0.88 [0.64] | 0.54 ± 0.66 [0.29] | 0.85 ± 0.75 [0.63] | 1.11 ± 1.1 [0.73] | 0.36 ± 0.58 [0.16] | 0.36 ± 0.58 [0.16] |
+| UO-C | 1.02 ± 1.0 [0.63] | 0.84 ± 0.91 [0.55] | 0.88 ± 0.89 [0.57] | 0.50 ± 0.53 [0.29] | 0.70 ± 0.73 [0.42] | 0.53 ± 0.52 [0.35] | 0.48 ± 0.57 [0.25] |
+| UO-D | 0.90 ± 0.77 [0.67] | 0.77 ± 0.81 [0.48] | 0.66 ± 0.68 [0.42] | 0.64 ± 0.61 [0.44] | 0.67 ± 0.68 [0.47] | 0.59 ± 0.64 [0.37] | 0.51 ± 0.58 [0.31] |
+| SO-D | 0.69 ± 0.70 [0.45] | 0.55 ± 0.98 [0.30] | 0.61 ± 0.65 [0.41] | 0.36 ± 0.42 [0.21] | 0.49 ± 0.69 [0.19] | 0.50 ± 0.64 [0.25] | 0.58 ± 0.72 [0.30] |
+| UR-D | 0.68 ± 0.57 [0.56] | 0.79 ± 0.65 [0.64] | 0.52 ± 0.48 [0.39] | 0.39 ± 0.38 [0.28] | 0.52 ± 0.45 [0.41] | 0.44 ± 0.40 [0.35] | 0.47 ± 0.41 [0.38] |
+| SR-D | 0.39 ± 0.35 [0.31] | 0.37 ± 0.34 [0.29] | 0.39 ± 0.37 [0.28] | 0.25 ± 0.25 [0.18] | 0.28 ± 0.26 [0.19] | 0.27 ± 0.26 [0.19] | 0.28 ± 0.28 [0.19] |
+| SO-A | 0.28 ± 0.27 [0.17] | 0.24 ± 0.21 [0.16] | 0.24 ± 0.21 [0.18] | 0.30 ± 0.29 [0.21] | 0.23 ± 0.24 [0.19] | 0.29 ± 0.27 [0.20] | 0.23 ± 0.29 [0.13] |
+| UR-A | 0.74 ± 0.41 [0.69] | 0.27 ± 0.21 [0.23] | 0.39 ± 0.30 [0.34] | 0.16 ± 0.23 [0.11] | 1.07 ± 0.60 [1.1] | 0.58 ± 0.62 [0.25] | 0.77 ± 1.0 [0.29] |
+| UO-A | 19.2 ± 18 [14] | 7.0 ± 13 [4.7] | 560 ± 1.3e3 [19] | 11.7 ± 9.0 [9.8] | 8.5 ± 8.7 [6.0] | 9.9 ± 11 [6.7] | 37 ± 89 [9.5] |
+| UO-B | 34.5 ± 23 [34] | 27.7 ± 47 [14] | 10.6 ± 10 [6.9] | 8.3 ± 10 [5.2] | 23.6 ± 15 [23] | 6.6 ± 7.3 [4.1] | 6.9 ± 6.7 [5.0] |
+| UO-C(a) | 11.7 ± 15 [6.0] | 247 ± 570 [7.0] | 909 ± 1.3e3 [9.9] | 3.5 ± 4.5 [1.6] | 18.5 ± 84 [3.6] | 1.75e3 ± 2.0e3 [8.5] | 853 ± 1.4e3 [5.2] |
+| UO-C(y) | 7.0 ± 5.8 [5.4] | 499 ± 900 [6.7] | 1.16e3 ± 1.7e3 [7.2] | 97 ± 220 [3.4] | 8.3 ± 5.2 [8.7] | 1.45e3 ± 2.3e3 [4.0] | 2.18e3 ± 2.5e3 [5.7] |
+
+Excluded diverged cases: GD 200 (OSSE E good, weak), 4 (OSSE E bad), 200 (OSE F1, weak), 3 (OSE E good), 1 (OSE E bad);
+UO-C(a) 170 (OSE F2); UO-C(y) 51 (OSE F1) and 192 (OSE F2).
+
+**Table 10.2 — Distance to the ESTIMATION-model attractor, D_est: median (true state: median (mean ± std)).**
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| true state | 0.025 (0.036 ± 0.076) | 0.067 (0.12 ± 0.22) | 0.31 (0.58 ± 0.84) | 0.088 (0.11 ± 0.16) | 0.46 (0.52 ± 0.34) | 0.18 (0.38 ± 0.46) | 0.47 (0.76 ± 0.90) |
+| first guess | 0.072 | 0.025 | 0.26 | 0.021 | 0.34 | 0.14 | 0.42 |
+| L-BFGS (teacher) | 0.82 | 0.86 | 0.90 | 0.91 | 0.86 | 0.86 | 0.93 |
+| Adam / Adagrad / GD | 0.82 / 0.85 / 1.1 | 0.87 / 0.84 / 0.81 | 0.90 / 0.96 / 0.94 | 0.92 / 0.80 / 1.1 | 0.85 / 0.66 / 0.74 | 0.80 / 0.77 / 0.73 | 0.91 / 0.87 / 1.0 |
+| SO-E / UO-E | 0.82 / 0.76 | 0.85 / 0.62 | 0.88 / 0.40 | 0.91 / 0.65 | 0.76 / 0.73 | 0.83 / 0.25 | 0.89 / 0.41 |
+| SR-D | 0.31 | 0.26 | 0.41 | 0.18 | 0.54 | 0.30 | 0.57 |
+
+The first guess is the forecast of an imperfect model (L1 truth ← F1, F1 truth ← E1, F2 truth ← E2) and lies on that
+model's attractor: its D_est is smallest where the estimation model is the first-guess model (OSSE E good, OSE F1).
+
+**Table 10.3 — Normal fraction of the increment, n_frac = ⟨d, n⟩²/|d|²: mean ± std [median] / median increment
+length |d|.**
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| truth increment d* | 0.005 ± 0.026 [0.001] / 4.4 | 0.005 ± 0.026 [0.001] / 4.4 | 0.005 ± 0.026 [0.001] / 4.4 | 0.009 ± 0.066 [0.0008] / 3.5 | 0.009 ± 0.066 [0.0008] / 3.5 | 0.009 ± 0.066 [0.0008] / 3.5 | 0.009 ± 0.066 [0.0008] / 3.5 |
+| **L-BFGS (teacher)** | 0.14 ± 0.23 [0.036] / 4.4 | 0.16 ± 0.23 [0.048] / 4.2 | 0.15 ± 0.22 [0.049] / 4.4 | 0.20 ± 0.25 [0.086] / 3.1 | 0.22 ± 0.27 [0.080] / 3.6 | 0.19 ± 0.25 [0.071] / 3.4 | 0.19 ± 0.25 [0.074] / 3.5 |
+| Adam | 0.14 ± 0.23 [0.044] / 4.4 | 0.16 ± 0.23 [0.053] / 4.1 | 0.15 ± 0.22 [0.054] / 4.2 | 0.20 ± 0.25 [0.093] / 3.0 | 0.22 ± 0.26 [0.093] / 3.6 | 0.19 ± 0.24 [0.080] / 3.1 | 0.20 ± 0.25 [0.082] / 3.3 |
+| Adagrad | 0.17 ± 0.23 [0.059] / 4.2 | 0.16 ± 0.22 [0.062] / 4.1 | 0.17 ± 0.23 [0.069] / 3.7 | 0.21 ± 0.25 [0.090] / 2.6 | 0.24 ± 0.27 [0.13] / 2.6 | 0.18 ± 0.23 [0.083] / 2.8 | 0.20 ± 0.25 [0.092] / 2.8 |
+| GD | 0.18 ± 0.24 [0.066] / 4.7 | 0.16 ± 0.22 [0.059] / 3.6 | 0.15 ± 0.21 [0.053] / 3.6 | 0.21 ± 0.26 [0.090] / 5.0 | 0.20 ± 0.25 [0.072] / 3.3 | 0.19 ± 0.24 [0.069] / 2.9 | 0.21 ± 0.25 [0.096] / 3.1 |
+| SO-E | 0.14 ± 0.23 [0.037] / 4.4 | 0.16 ± 0.23 [0.047] / 4.2 | 0.15 ± 0.22 [0.049] / 4.3 | 0.20 ± 0.25 [0.086] / 3.1 | 0.22 ± 0.26 [0.099] / 3.3 | 0.19 ± 0.25 [0.070] / 3.2 | 0.20 ± 0.25 [0.080] / 3.2 |
+| UO-E | 0.16 ± 0.22 [0.063] / 3.6 | 0.17 ± 0.22 [0.071] / 2.7 | 0.15 ± 0.19 [0.073] / 1.0 | 0.18 ± 0.23 [0.093] / 2.3 | 0.19 ± 0.25 [0.072] / 3.0 | 0.086 ± 0.14 [0.034] / 0.67 | 0.16 ± 0.19 [0.077] / 0.61 |
+| UO-C | 0.21 ± 0.22 [0.12] / 2.6 | 0.19 ± 0.22 [0.097] / 2.2 | 0.23 ± 0.26 [0.12] / 2.0 | 0.16 ± 0.19 [0.074] / 1.4 | 0.22 ± 0.25 [0.10] / 1.5 | 0.17 ± 0.22 [0.078] / 1.4 | 0.20 ± 0.24 [0.11] / 0.95 |
+| UO-D | 0.16 ± 0.23 [0.072] / 2.9 | 0.18 ± 0.23 [0.084] / 2.0 | 0.15 ± 0.21 [0.065] / 1.9 | 0.17 ± 0.22 [0.077] / 2.0 | 0.22 ± 0.24 [0.11] / 1.4 | 0.17 ± 0.21 [0.088] / 1.3 | 0.24 ± 0.26 [0.14] / 1.1 |
+| SO-D | 0.14 ± 0.21 [0.055] / 2.2 | 0.13 ± 0.19 [0.051] / 1.5 | 0.13 ± 0.18 [0.053] / 1.8 | 0.13 ± 0.19 [0.046] / 1.0 | 0.15 ± 0.21 [0.061] / 0.96 | 0.15 ± 0.21 [0.054] / 1.3 | 0.20 ± 0.23 [0.095] / 1.2 |
+| UR-D | 0.18 ± 0.21 [0.11] / 1.9 | 0.26 ± 0.27 [0.15] / 1.8 | 0.17 ± 0.21 [0.081] / 1.5 | 0.17 ± 0.22 [0.077] / 1.2 | 0.20 ± 0.23 [0.11] / 1.2 | 0.19 ± 0.22 [0.094] / 1.2 | 0.21 ± 0.23 [0.11] / 1.1 |
+| SR-D | 0.041 ± 0.12 [0.0059] / 4.5 | 0.035 ± 0.096 [0.0052] / 4.5 | 0.027 ± 0.070 [0.0050] / 4.5 | 0.028 ± 0.088 [0.0034] / 3.7 | 0.027 ± 0.082 [0.0049] / 3.6 | 0.029 ± 0.089 [0.0046] / 3.7 | 0.030 ± 0.092 [0.0048] / 3.6 |
+| SO-A | 0.29 ± 0.30 [0.19] / 0.41 | 0.36 ± 0.36 [0.19] / 0.42 | 0.38 ± 0.27 [0.33] / 0.37 | 0.44 ± 0.29 [0.40] / 0.28 | 0.20 ± 0.18 [0.16] / 0.49 | 0.22 ± 0.25 [0.11] / 0.55 | 0.28 ± 0.31 [0.14] / 0.40 |
+| UR-A | 0.71 ± 0.31 [0.85] / 0.80 | 0.47 ± 0.35 [0.43] / 0.37 | 0.37 ± 0.35 [0.24] / 0.70 | 0.46 ± 0.27 [0.47] / 0.28 | 0.14 ± 0.095 [0.14] / 2.9 | 0.14 ± 0.18 [0.081] / 0.91 | 0.29 ± 0.34 [0.11] / 0.95 |
+| UO-B | 0.53 ± 0.35 [0.57] / 44 | 0.39 ± 0.28 [0.37] / 20 | 0.25 ± 0.27 [0.12] / 18 | 0.25 ± 0.22 [0.19] / 15 | 0.50 ± 0.26 [0.55] / 30 | 0.23 ± 0.23 [0.15] / 13 | 0.31 ± 0.29 [0.22] / 13 |
+
+**Table 10.4 — Fraction of analyses outside the L63 trapping ball (states unreachable by the true dynamics).** All
+other rows (L-BFGS, Adam, Adagrad, SO-*, SR-*, UR-*, UO-C/D/E): 0 in every group, except SO-D (1 case of 800, OSSE E
+good).
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| GD | 2.8 % | 0.2 % | 0.1 % | 1.0 % | 2.0 % | 0.3 % | 0.1 % |
+| UO-A | 37 % | 8.5 % | 51 % | 33 % | 11 % | 17 % | 21 % |
+| UO-B | 72 % | 35 % | 23 % | 12 % | 45 % | 8.0 % | 6.4 % |
+| UO-C(a) | 13 % | 29 % | 40 % | 9.3 % | 3.9 % (170 div.) | 50 % | 35 % |
+| UO-C(y) | 0 % | 27 % | 46 % | 23 % (51 div.) | 9.1 % (192 div.) | 39 % | 48 % |
+
+**Table 10.5 — Convergence context: fraction of cases with J ≤ 1.01 J*_T [median |x0_a − x0_a(teacher)|].**
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| Adam | 0.92 [0.026] | 0.90 [0.026] | 0.90 [0.036] | 0.95 [0.026] | 0.71 [0.11] | 0.80 [0.051] | 0.77 [0.063] |
+| Adagrad | 0.69 [0.066] | 0.54 [0.29] | 0.46 [0.75] | 0.69 [0.069] | 0.47 [1.1] | 0.48 [0.76] | 0.43 [1.0] |
+| GD | 0.52 [0.34] | 0.35 [1.1] | 0.31 [1.5] | 0.43 [2.2] | 0.21 [1.9] | 0.36 [1.2] | 0.32 [1.5] |
+| SO-E | 0.995 [0.0003] | 0.99 [0.0007] | 0.96 [0.0012] | 0.99 [0.0007] | 0.60 [0.043] | 0.81 [0.0031] | 0.75 [0.011] |
+| UO-E | 0.59 [0.19] | 0.59 [0.069] | 0.21 [2.7] | 0.55 [0.26] | 0.58 [0.22] | 0.13 [2.8] | 0.04 [3.1] |
+| UO-C / UO-D | 0.25 / 0.42 | 0.24 / 0.34 | 0.23 / 0.29 | 0.32 / 0.50 | 0.26 / 0.19 | 0.24 / 0.25 | 0.14 / 0.16 |
+| SO-D / UR-D | 0.21 / 0.06 | 0.12 / 0.04 | 0.16 / 0.03 | 0.13 / 0.05 | 0.16 / 0.05 | 0.19 / 0.04 | 0.12 / 0.03 |
+| SR-D | 0.04 [1.4] | 0.02 [1.6] | 0.02 [2.3] | 0.01 [1.8] | 0.02 [3.5] | 0.02 [2.6] | 0.01 [2.8] |
+| true state | — [1.5] | — [1.7] | — [2.2] | — [1.8] | — [3.4] | — [2.6] | — [2.8] |
+
+**Table 10.6 — Global correlation structure: ρ_xy of the increments d and of the analysis errors e, mean ± std over
+the problems of the group.** References: B 0.72–0.73, truth-model attractor 0.88, estimation-model attractor
+0.86–0.90, truth increments d* 0.66 (OSSE) / 0.69 (OSE); first-guess error 0.66 / 0.69.
+
+| ρ_xy of | row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|---|
+| increment | L-BFGS (teacher) | 0.59 ± 0.04 | 0.55 ± 0.02 | 0.59 ± 0.05 | 0.62 ± 0.00 | 0.60 ± 0.07 | 0.59 ± 0.05 | 0.60 ± 0.10 |
+| | Adam | 0.52 ± 0.03 | 0.50 ± 0.03 | 0.51 ± 0.04 | 0.62 ± 0.00 | 0.53 ± 0.09 | 0.53 ± 0.07 | 0.54 ± 0.13 |
+| | SO-E | 0.54 ± 0.02 | 0.60 ± 0.03 | 0.56 ± 0.02 | 0.62 ± 0.00 | 0.50 ± 0.01 | 0.58 ± 0.04 | 0.56 ± 0.12 |
+| | SR-D | 0.67 ± 0.01 | 0.66 ± 0.01 | 0.66 ± 0.02 | 0.73 ± 0.02 | 0.73 ± 0.01 | 0.73 ± 0.01 | 0.73 ± 0.01 |
+| | UO-C | 0.48 ± 0.19 | 0.48 ± 0.10 | 0.65 ± 0.08 | 0.69 ± 0.12 | 0.27 ± 0.16 | 0.51 ± 0.14 | 0.51 ± 0.05 |
+| | SO-A | 0.27 ± 0.54 | 0.07 ± 0.76 | 0.44 ± 0.41 | −0.25 ± 0.24 | 0.78 ± 0.11 | 0.49 ± 0.31 | 0.31 ± 0.51 |
+| | UR-A | −0.96 ± 0.02 | −0.36 ± 0.58 | −0.47 ± 0.79 | −0.18 ± 0.08 | 0.92 ± 0.05 | 0.29 ± 0.72 | 0.17 ± 0.74 |
+| | UO-B | −0.73 ± 0.18 | 0.01 ± 0.53 | 0.28 ± 0.53 | 0.55 ± 0.13 | −0.58 ± 0.17 | 0.12 ± 0.54 | 0.01 ± 0.55 |
+| error | L-BFGS (teacher) | 0.04 ± 0.02 | 0.27 ± 0.21 | 0.26 ± 0.08 | 0.02 ± 0.01 | 0.42 ± 0.14 | 0.34 ± 0.12 | 0.32 ± 0.10 |
+| | Adam | 0.13 ± 0.34 | 0.28 ± 0.13 | 0.36 ± 0.11 | 0.04 ± 0.02 | 0.47 ± 0.04 | 0.34 ± 0.09 | 0.35 ± 0.11 |
+| | SO-E | 0.26 ± 0.21 | 0.05 ± 0.03 | 0.41 ± 0.08 | 0.03 ± 0.01 | 0.49 ± 0.12 | 0.39 ± 0.11 | 0.37 ± 0.11 |
+| | SR-D | 0.59 ± 0.19 | 0.60 ± 0.21 | 0.63 ± 0.18 | 0.47 ± 0.20 | 0.57 ± 0.12 | 0.54 ± 0.15 | 0.54 ± 0.13 |
+| | UO-C / UR-D / SO-A | 0.64 / 0.62 / 0.66 | 0.57 / 0.62 / 0.67 | 0.62 / 0.65 / 0.65 | 0.51 / 0.60 / 0.67 | 0.62 / 0.70 / 0.69 | 0.63 / 0.68 / 0.67 | 0.66 / 0.67 / 0.67 |
+
+### 10.3 Analysis
+**(i) The 4D-Var analysis is not on the attractor, independently of the optimizer.** Four optimizers with different
+update rules (quasi-Newton L-BFGS, Adam, Adagrad, fixed-step GD) give the same off-attractor distance (0.75–1.2 median;
+for L-BFGS 11–12× the first guess and 33–45× the sampling floor) and the same normal fraction of the increment (14–24 %
+mean). Adam converges to the L-BFGS analysis (median separation 0.03–0.11) and inherits its geometry. GD and Adagrad
+stop elsewhere (median separation up to 2.2) yet show the same offset, so the normal component is already present along
+the descent path rather than produced by the last iterations. The perfect-model group shows the same offset (L-BFGS
+0.82) as the misspecified and emulator groups (0.86–1.0): the off-attractor component is a property of the cost
+function (static B, five noisy observations, R = 4 I), not of model error. A plausible mechanism, not tested here, is
+that the direction normal to the attractor sheet is close to the strongly contracting Lyapunov direction (exponent
+≈ −14 to −16 for these L63 parameters): errors along it decay within ~0.1 TU, are nearly invisible to the observations
+at t = 40–160, and are constrained only by the background term and the t0 observation (noise std 2). In the true
+dynamics such an offset decays almost immediately; for an estimation model trained on attractor data only (the
+emulators), the analysis is out of distribution at t0, which is consistent with the forecast blow-ups of the unstable
+learners.
+
+**(ii) Model error is visible in where the TRUE state sits relative to the estimation model.** The distance of x_t to
+the estimation-model attractor grows 3–5× from the good to the bad configuration in both problems (Table 10.2):
+emulators 0.067 → 0.31 (OSSE) and 0.18 → 0.47 (OSE); physics F1 → F2 0.088 → 0.46. The analyses' own offset changes
+little (L-BFGS D_true +0.03 to +0.13 median from good to bad). Model error also leaves an imprint on the error
+structure (Table 10.6): with a perfect model or F1 the L-BFGS analysis errors are nearly uncorrelated in x–y
+(ρ_xy 0.02–0.04; the observations remove the coupled part of the first-guess error, ρ_xy 0.66–0.69), whereas with an
+emulator or F2 the residual error keeps ρ_xy = 0.26–0.42, i.e. it stays partly aligned with the coupled (attractor)
+direction.
+
+**(iii) Meta learners: imitation inherits the geometry; proximity to the attractor mostly reflects an incomplete
+descent.**
+- *SO-E* (supervised, L-BFGS memory input) reproduces the teacher's analysis (median separation 0.0003–0.04), hence its
+  offset and normal fraction, in every group. Its imitation degrades with model error: the teacher's J is reached in
+  96–99.5 % of cases with the perfect model, the good OSSE emulators, the bad OSSE emulators and F1, in 75–81 % with the
+  OSE emulators and in 60 % with F2.
+- *UO-E, UO-C, UO-D, SO-D, UR-D* sit 0.16–0.76 (median) from the truth attractor, closer than the teacher, with normal
+  fractions similar to or larger than the teacher's (median 3.4–15 % against 3.6–8.6 %). They reach the teacher's J in
+  only 3–59 % of cases and their increments are 1.5–6× shorter (Table 10.3). The smaller distance is therefore
+  explained by shorter steps along a similarly oriented path, not by a more physical correction. UO-E shows this most
+  clearly: with bad emulators its distance falls to 0.16–0.29 while its increment shrinks to 0.6–1.0 and it reaches the
+  teacher's J in 4–21 % of cases.
+- *SR* (supervised on the true state) is the only learner whose increments are tangent to the attractor (n_frac
+  0.3–0.6 % median, as for d*) and whose increment correlation matches d* (ρ_xy 0.66–0.73). This follows from its
+  training target (x_t) rather than from assimilation, and it does not translate into forecast skill: SR's trajectory
+  error exceeds the teacher's in every setting (§8). Physical consistency at t0 and forecast skill are distinct
+  properties.
+
+**(iv) Two classes of learners produce genuinely unphysical initial conditions.**
+- *Unstable unsupervised cells (UO-A, UO-B, UO-C(a), UO-C(y))*: median distances 1.6–34 and up to 72 % of analyses
+  outside the trapping ball. The configuration that triggers the failure depends on the cell: UO-B is worst with the
+  perfect model (72 %) and with F2 (45 %), UO-A with the bad OSSE emulators (51 %), UO-C(a)/(y) with emulators of both
+  qualities (27–50 %). With F2, C(a)/(y) also diverge in 170 / 192 of 400 cases, so their low out-of-ball fractions
+  there (3.9 / 9.1 %) understate the failure. These analyses are the source of the forecast blow-ups reported in §8–9.
+- *Gradient-free cells (input A/B)*: the increments are small (median 0.28–0.95; UR-A with F2 2.9) but their direction
+  is unrelated to the attractor geometry (UR-A: 85 % normal, median, with the perfect model; SO-A 11–40 %, around the
+  random-direction value 1/3), and the x–y coupling is lost or reversed (ρ_xy from −0.96 to 0.92, std over problems up
+  to 0.79). Their small distances (0.11–1.1 median) reflect the small step, not physical consistency.
+
+**(v) Implications.** (1) Distance to the attractor at t0 is a reliable *failure detector* (trapping-ball violations,
+distances ≫ 1) but not a *quality ranking* among convergent methods, because the reference 4D-Var solution is itself off
+the attractor; it should be reported with the increment length and the convergence context. (2) Of the structural
+diagnostics, the local sheet split (n_frac) and ρ_xy of the increments against d* carry the information; ρ_xz, ρ_yz and
+the separate truth- and estimation-attractor correlation references add little (the two attractor references differ
+by ≤ 0.02 in RMS distance). (3) For the M9 objective (a learner converging like L-BFGS from gradient information only),
+matching the teacher implies inheriting its off-attractor component (SO-E); a physically constrained analysis would
+likely require a change of the cost function or of the control space rather than of the optimizer.
+
+### 10.4 Limitations
+- t0 only: the analysis trajectory over the window and the forecast is not assessed; the decay of the offset in the
+  true model and the mechanism in (i) are hypotheses, untested.
+- Nearest-neighbour distances depend on the cloud density (floor ≈ 0.02–0.05). n_frac uses a tangent-plane
+  approximation at x_b, less reliable in the ~10 % of cases with planarity λ₃/λ₂ > 0.05 (fold region near the z-axis),
+  and the increments (median 3–4 for the classical rows) exceed the neighbourhood radius (≈ 0.22).
+- Global correlations are dominated by the L63 symmetry (ρ_xz, ρ_yz ≈ 0 for any method); their std over problems rests
+  on 2–4 problems per group.
+- One training seed; weak constraint assessed on the initial condition only (η not assessed); diverged cases excluded
+  (GD 200 in two weak groups; UO-C(a)/(y) up to 192 of 400 with F2).
+- Mixed record generations (grid v3 for SO-C/D/E and UO-C/D/E; grid v2 for SR, the A/B cells, UR, UO-C(a)/(y)), as in
+  the current M9 tables.
+
+### 10.5 Reproducibility
+`M9_OBS=_o40_fg M9_NTRAIN=10 python src/report_m9_phys.py - {all|strong|weak} test frameworks` (via sbatch,
+src/scripts/sb_parallel.sh; command lists tmp/scripts/phys/fw_*.txt) → m9_phys_frameworks_o40_fg{,_strong,_weak}.md;
+pooled OSSE / OSE: `python src/report_m9_phys.py {osse|ose} {all|strong|weak}`. Attractor clouds cached in
+tmp/results/m9/phys_cache/ (rebuilt automatically when absent). Jobs 90898–90903 and 90959–90961, all COMPLETED.
+Checks printed by the script: every attractor trajectory bounded (100/100) for all models; truth cloud inside the
+trapping ball (fraction 1.0000); teacher x⁰ equal to the stored first guess in every problem.

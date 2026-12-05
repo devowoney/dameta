@@ -226,3 +226,23 @@
   tmp/scripts/mk_uocy_list.py). Next on return: shared MLP body module + memory ladder on the v3 delta path
   (UO-C + y, + one (s, y) pair, + 10 pairs without L-BFGS base, vs UO-E); C(y) output not scaled with |g|.
 - 2026-12-05: memory/branches/m9-meta-4dv/uo_versions.md written (pilot request): UO versions v1 / v2 raw J / v2 hybrid / C(a) / v3 / C(y) — loss, input, output law, safeguards, code path, pooled results.
+- 2026-12-05 PHYSICAL CONSISTENCY of the analysed IC, t0 only (pilot: items 2 + 4 of the earlier list; P3 unstable
+  projection / P5 path geometry discussed and dropped; first P2-P5 draft removed on request). New src/report_m9_phys.py
+  (post-hoc on the records): 2a per-problem 3x3 correlation of increments vs B / truth-model attractor / estimation-model
+  attractor / truth increment (RMS off-diagonal distance) + mean |d|; 2b analysis-error correlation vs teacher errors and
+  B; 2c local sheet split (K=64 truth-attractor neighbours of x_b, normal fraction of d); 4 distance of x0_a to the truth
+  and estimation-model attractors (1e6-point clouds from val truth states, cache tmp/results/m9/phys_cache/) + L63
+  trapping-ball check. Checks: 100/100 attractor runs kept for every model (incl. e1b/e2b); truth cloud inside the ball;
+  local planarity lambda3/lambda2 median ~2e-5 (q90 0.05-0.15). Jobs 90807-90812 (COMPLETED); lists tmp/scripts/phys/;
+  outputs tmp/results/m9/m9_phys_{osse,ose}_o40_fg{,_strong,_weak}.md + _problems.csv / _cases.csv. No findings written.
+- 2026-12-05 report_m9_phys.py: rows GD / Adagrad / Adam (ref records, exact adjoint) added after the teacher; table 4
+  gains |x0_a - x0_a(teacher)| and fraction J <= 1.01 J*_T. Jobs 90898-90903 (COMPLETED), same output files.
+- 2026-12-05 report_m9_phys.py framework split (pilot): 4th argument spec | approx | frameworks (spec = F1/F2, approx =
+  E1/E2/E1b/E2b; OSSE spec = perfect model, strong only). Jobs 90927/90928/90945 -> tmp/results/m9/
+  m9_phys_frameworks_o40_fg{,_strong,_weak}.md (OSSE + OSE x spec + approx in one file) + per-framework problems CSVs.
+- 2026-12-05 report_m9_phys.py good / bad split (pilot): FRAMEWORKS keys spec_good (F1) / spec_bad (F2) / approx_good
+  (E1, E2) / approx_bad (E1b, E2b); "frameworks" mode = 7 groups (OSSE perfect model, OSSE approx good / bad, OSE spec
+  good / bad, OSE approx good / bad). Jobs 90959-90961 -> m9_phys_frameworks_o40_fg{,_strong,_weak}.md (+ group CSVs).
+- 2026-12-05 findings.md §10 written (pilot request): physical consistency of the analysed IC by framework and
+  good / bad configuration (methods, 6 tables, analysis, limitations, reproducibility); source
+  m9_phys_frameworks_o40_fg.md.
