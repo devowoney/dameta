@@ -36,6 +36,9 @@ the reconstruction error of the initial state against the TRUTH (4DVarNet-style;
 inference stays truth-free):
     state      mean_cases mean_v ((x0^K_v - x0_true_v) / std_v)^2           (x0 block; std = climatological std)
     state_sum  the same averaged over the iterates m = 1..K
+    state_obs  (2026-12-04, pilot: "not only the norm of x but also the norm of the observation mismatch") state
+               + w_obs * mean over observed entries of ((H M(x^K)_ti - y_i) / sigma_o)^2, the trajectory of the
+               ESTIMATION model from x^K (the observation term of J, normalised to ~1 at the noise level)
 In weak constraint only the x0 block has a truth (eta is free). Best epoch on the same loss over val cases (val truth:
 selection only, never test). With use_grad False and no observation input the training needs no model run at all.
 
@@ -74,6 +77,7 @@ class UnrollConfig:
                                      # | state: |x0^K - x0_true|^2 / std^2 | state_sum: mean over m (M9, supervised)
     base: str = "none"               # none | lbfgs (ICE cell 3: move = L-BFGS direction of own moves + correction)
     safeguard: str = "none"          # none | backtrack (base lbfgs: reject + halve a move whose J did not decrease)
+    w_obs: float = 1.0               # loss state_obs: weight of the observation-misfit term
 
 
 def standardize_grad(g: torch.Tensor, d: int) -> torch.Tensor:
@@ -91,6 +95,14 @@ def obs_features(cost: FourDVarCost, ctrl_mean: torch.Tensor, ctrl_std: torch.Te
     m = cost.mask.expand(n, -1, -1)
     y = (cost.y - ctrl_mean[:3]) / ctrl_std[:3] * m
     return torch.cat([y.flatten(1), m.flatten(1)], 1)
+
+
+def obs_misfit(cost: FourDVarCost, control: torch.Tensor) -> torch.Tensor:
+    """[n] mean squared normalised innovation of the trajectory from the control (estimation model, eta included in
+    weak constraint): mean over observed entries of ((H x_ti - y_i) / sigma_o)^2 = 2 J_o / n_observed (~1 at the
+    observation-noise level)."""
+    jo = cost.terms(*cost.unpack(control))["Jo"]
+    return 2.0 * jo / cost.mask.sum().clamp_min(1.0)
 
 
 class LearnedOptimization:
@@ -178,11 +190,13 @@ class LearnedOptimization:
     # ---- training --------------------------------------------------------------------------------------------
     def loss(self, cost: FourDVarCost, x0: torch.Tensor, x_true: Optional[torch.Tensor] = None) -> torch.Tensor:
         kind = getattr(self.cfg, "loss", "final")
-        if kind in ("state", "state_sum"):                       # M9 supervised rollout: truth reconstruction error
+        if kind in ("state", "state_sum", "state_obs"):          # M9 supervised rollout: truth reconstruction error
             assert x_true is not None, "loss state: the truth x0_true of the cases is required"
             r = self.unroll(cost, x0, train=True)
             sd = self.ctrl_std[:3]
             err = lambda xm: ((xm[:, :3] - x_true) / sd).pow(2).mean(1)    # noqa: E731  [n]
+            if kind == "state_obs":                              # + observation misfit of the estimation model
+                return (err(r["x"]) + getattr(self.cfg, "w_obs", 1.0) * obs_misfit(cost, r["x"])).mean()
             if kind == "state_sum":
                 return torch.stack([err(xm) for xm in r["x_graph"]], 1).mean()
             return err(r["x"]).mean()

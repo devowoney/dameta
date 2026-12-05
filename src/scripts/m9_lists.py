@@ -243,6 +243,26 @@ def lg_transfer_lines(scope):
     return out
 
 
+def campaign_tasks(scope, cells=ACTIVE_CELLS, seed=0):
+    """Watchdog tasks (tmp/scripts/campaign/m9_campaign.py, 2026-12-04): one task per (cell, problem) = train + test inference
+    && frozen evaluation on the first N_TRAIN_EVAL train cases, with the records and logs it must produce."""
+    out = []
+    for cell in sorted(cells, key=lambda c: not c.startswith("UO")):          # slow UO cells first
+        for p in SCOPES[scope]:
+            truth, model, con, pat = p
+            tag, root = f"_{cell}_s{seed}", f"{grp(truth)}_{model}_{con}_{pat}"
+            base = (f"python src/run_meta_b.py --config-name m9 {common(*p)} "
+                    f"{cell_overrides(cell, model, seed, pairs_prefix(*p))} result_group={grp(truth)}")
+            test = run(base, tag, root)
+            train = run(f"{base} n_cases={N_TRAIN_EVAL}", tag, root, f" checkpoint={ckpt(truth, model, con, tag)}",
+                        split="train")
+            rec = f"tmp/results/m9/{grp(truth)}/{model}_{con}_{pat}{tag}"
+            out.append({"id": f"{root}{tag}", "cmd": f"{test} && {train}",
+                        "outputs": [f"{rec}_test.nc", f"{rec}_train.nc"],
+                        "logs": [f"tmp/logs/m9/{root}{tag}_test.log", f"tmp/logs/m9/{root}{tag}_train.log"]})
+    return out
+
+
 def write(lines, name, n_jobs):
     LISTS.mkdir(parents=True, exist_ok=True)
     n_jobs = max(1, min(n_jobs, len(lines)))
@@ -255,6 +275,13 @@ if __name__ == "__main__":
     stage, scope = sys.argv[1], sys.argv[2]
     n_jobs = int(sys.argv[3]) if len(sys.argv) > 3 else 12
     sel = sys.argv[4].split(",") if len(sys.argv) > 4 else None    # cells selected after inference (seeds, transfer)
+    if stage == "tasks":                                            # watchdog task file (scope may be osse,ose)
+        tasks = [t for sc in scope.split(",") for t in campaign_tasks(sc, sel or ACTIVE_CELLS)]
+        f = LISTS / f"m9_tasks_{scope.replace(',', '_')}{OBS}.json"
+        LISTS.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(tasks, indent=1))
+        print(f"{len(tasks)} tasks -> {f.relative_to(ROOT)}")
+        sys.exit(0)
     make = {"qtune": qtune_lines, "pairs": pairs_lines, "ref": ref_lines,
             "cells": lambda sc: cell_lines(sc, sel or ACTIVE_CELLS),         # 4th argument: selected cells (UO-Ca)
             "cells_seeds": lambda sc: cell_lines(sc, sel or ACTIVE_CELLS, tuple(s for s in SEEDS if s not in CELL_SEEDS)),

@@ -62,6 +62,8 @@ class GreedyConfig:
     teacher_lr: float = 1.0
     select_stat: str = "median"      # best epoch: median | q90 of J after select_k frozen iterations (diverged = inf)
     prev_input: bool = False         # M9 UO-C(a): own previous update x^k - x^{k-1} as input (detached data, as g)
+    prev_kind: str = "move"          # prev_input content: move = x^k - x^{k-1} (UO-C(a)) | grad_diff = y^{k-1} =
+                                     # g^k - g^{k-1} (UO-C(y), pilot 2026-12-04), detached data, zero at iteration 0
 
 
 class GreedyOptimizer:
@@ -69,12 +71,33 @@ class GreedyOptimizer:
         self.net, self.cfg, self.ctrl_mean, self.ctrl_std = net, cfg, ctrl_mean, ctrl_std
         self.opt = torch.optim.Adam(net.parameters(), lr=cfg.meta_lr)
 
+    def prev_feat(self, move, g, g_prev):
+        """Raw extra input of the prev_input cells (None -> zero input at iteration 0).
+        move:      the previous applied move x^k - x^{k-1} (UO-C(a)); scaled in delta().
+        grad_diff: y^{k-1} = g^k - g^{k-1} per control block (x0 | eta), divided by max(RMS g^k, RMS g^{k-1}) of that
+                   block (bounded by 2, scale-free like the g input; keeps the relative size of the change)."""
+        if not getattr(self.cfg, "prev_input", False):
+            return None
+        if getattr(self.cfg, "prev_kind", "move") != "grad_diff":
+            return move
+        if g_prev is None:
+            return None
+        out, d = torch.empty_like(g), g.shape[1]
+        for a, b in [(0, 3)] + ([(3, d)] if d > 3 else []):
+            r = torch.maximum(g[:, a:b].pow(2).mean(1, keepdim=True).sqrt(),
+                              g_prev[:, a:b].pow(2).mean(1, keepdim=True).sqrt()).clamp_min(TINY)
+            out[:, a:b] = (g[:, a:b] - g_prev[:, a:b]) / r
+        return out
+
     def delta(self, x, k, obs, g=None, prev=None):
-        """prev = the previous applied move x^k - x^{k-1} (data, detached; None at iteration 0 -> zero input). It enters
-        the network in its own output units, prev / (step_scale * ctrl_std) (= -U^{k-1} for an unclipped move)."""
+        """prev = extra input from prev_feat (data, detached; None at iteration 0 -> zero input). A move enters the
+        network in its own output units, prev / (step_scale * ctrl_std) (= -U^{k-1} for an unclipped move); a
+        gradient difference (prev_kind grad_diff) is already standardised."""
         g_std = standardize_grad(g, self.net.d) if self.net.use_grad else None
-        p_std = prev / (self.cfg.step_scale * self.ctrl_std) if (getattr(self.net, "prev_input", False)
-                                                                 and prev is not None) else None
+        p_std = None
+        if getattr(self.net, "prev_input", False) and prev is not None:
+            p_std = prev if getattr(self.cfg, "prev_kind", "move") == "grad_diff" \
+                else prev / (self.cfg.step_scale * self.ctrl_std)
         return self.cfg.step_scale * self.ctrl_std * self.net((x - self.ctrl_mean) / self.ctrl_std, g_std, k, obs,
                                                               p_std)
 
@@ -92,7 +115,7 @@ class GreedyOptimizer:
                                 cost=cost if cfg.teacher_method == "lbfgs_wolfe" else None)
         ok = torch.ones(x.shape[0], dtype=torch.bool)
         prev, perf, align, j0 = None, [], [], None
-        move = None                                          # UO-C(a): previous applied move (detached data)
+        move, g_prev = None, None                            # UO-C(a) / UO-C(y): previous move / gradient (data)
         net.train()
         for k in range(cfg.episode_iters):
             j, g = cost.grad(x)
@@ -104,6 +127,7 @@ class GreedyOptimizer:
             with torch.no_grad():
                 f = teacher(x, g, ok.to(x.dtype), j=j)
             gin = g if net.use_grad else None
+            pin = self.prev_feat(move, g, g_prev)
             self.opt.zero_grad()
             l_meta = cfg.lambda_reg * sum(p.pow(2).sum() for p in params) / n_params
             den_a = f.pow(2).sum(1)
@@ -111,7 +135,7 @@ class GreedyOptimizer:
             if a_ok.any():                                   # D_theta(x^k) = -delta vs teacher update -f^k
                 o = obs[a_ok] if obs is not None else None
                 l_align = ((self.delta(x[a_ok], k, o, gin[a_ok] if gin is not None else None,
-                                       move[a_ok] if move is not None else None) - f[a_ok]).pow(2)
+                                       pin[a_ok] if pin is not None else None) - f[a_ok]).pow(2)
                            .sum(1) / den_a[a_ok]).mean()
                 l_meta = l_meta + cfg.w_align * l_align
                 align.append(float(l_align.detach()))
@@ -126,7 +150,7 @@ class GreedyOptimizer:
                 torch.nn.utils.clip_grad_norm_(params, cfg.grad_clip)
                 if all(torch.isfinite(p.grad).all() for p in params if p.grad is not None):
                     self.opt.step()
-            D = -self.delta(x, k, obs, gin, move)            # move with the updated theta; graph kept for l_perf
+            D = -self.delta(x, k, obs, gin, pin)             # move with the updated theta; graph kept for l_perf
             D_ok = ok & torch.isfinite(D).all(1)
             den = (g * f).sum(1)                             # <g, f> of the teacher step (descent cases only)
             den_ok = torch.isfinite(den) & (den > 1e-12 * g.norm(dim=1) * f.norm(dim=1)) & (f.norm(dim=1) > 0)
@@ -134,6 +158,7 @@ class GreedyOptimizer:
             with torch.no_grad():
                 move = torch.where(D_ok[:, None], D.detach(), torch.zeros_like(x))
                 x = x + move
+                g_prev = g
         net.eval()
         with torch.no_grad():
             j_end = cost(*cost.unpack(x))
@@ -242,7 +267,7 @@ def run_greedy(cost: FourDVarCost, x0_init, learner: GreedyOptimizer, max_iter: 
     active, n_fwd = torch.ones(n, dtype=x.dtype), torch.zeros(n, dtype=torch.long)
     n_grad = torch.zeros(n, dtype=torch.long)
     x0_hist, j_hist, cos_hist, gcum = [x[:, :3].clone()], [], [], [torch.zeros(n, dtype=torch.long)]
-    t0, j_prev, move = time.perf_counter(), None, None          # move: previous applied update (UO-C(a) input)
+    t0, j_prev, move, g_prev = time.perf_counter(), None, None, None   # previous move / gradient (UO-C(a) / (y))
     for k in range(max_iter):
         g = None
         if use_grad:                                          # grid v2: 1 gradient / iteration (its J: stopping rule)
@@ -259,7 +284,7 @@ def run_greedy(cost: FourDVarCost, x0_init, learner: GreedyOptimizer, max_iter: 
             active = active * (~(active.bool() & ((rel < tol) | ~torch.isfinite(j)))).to(x.dtype)
         if active.sum() == 0:
             break
-        step = learner.delta(x, k, obs, g, move) * active[:, None]
+        step = learner.delta(x, k, obs, g, learner.prev_feat(move, g, g_prev)) * active[:, None]
         if diag:                                              # G2 vs the true gradient: diagnostics, not counted
             gd = g
             if gd is None:
@@ -268,6 +293,7 @@ def run_greedy(cost: FourDVarCost, x0_init, learner: GreedyOptimizer, max_iter: 
             cos_hist.append(torch.nn.functional.cosine_similarity(step, gd, dim=1))
         x = x - step
         move = -step
+        g_prev = g
         x0_hist.append(x[:, :3].clone())
         gcum.append(n_grad.clone())
         j_prev = j

@@ -91,6 +91,8 @@ class DirectConfig:
                                     # iteration from the initial gradient; its gradients counted), learner from k = 1
     K: int = 1                     # inner rollout: Delta_hat = sum of K sub-steps of 1/K (state input re-evaluated,
                                     # gradient held fixed); 1 = delta_exact, unsupervised delta uses the delta.K chain
+    hist_arch: str = "temporal"     # hist_m > 0: temporal (HistTemporalNet, M6 cells 1 / 2) | mlp (HistMLPNet: the
+                                    # shared M9 MLP backbone, memory flattened into the input; pilot 2026-12-04)
 
 
 def grad_scale(g: torch.Tensor, d: int) -> torch.Tensor:
@@ -253,6 +255,50 @@ class DirectNet(torch.nn.Module):
         parts = [x_std, g_std, self.emb(k, x_std.shape[0])] + ([obs] if self.d_obs else [])
         h = self.body(torch.cat(parts, 1))
         v = g_std + self.head_dir(h)
+        lm = self.log_mag0 + self.max_log_dev * torch.tanh(self.head_mag(h) / self.max_log_dev)
+        u = torch.empty_like(v)
+        for i, (a, b) in enumerate(self.blocks):
+            vb = v[:, a:b]
+            u[:, a:b] = lm[:, i:i + 1].exp() * vb / vb.pow(2).mean(1, keepdim=True).sqrt().clamp_min(TINY)
+        return u
+
+
+class HistMLPNet(torch.nn.Module):
+    """
+    History delta network on the SHARED M9 backbone (pilot 2026-12-04: "the ML module structure should be the same
+    for every cell, not the algorithm"): the same MLP body as FreeUpdateNet / DirectNet (n_layers x Linear + SiLU,
+    emb(k)), with the optimiser memory flattened into the input instead of the obs-time tokens + Conv1d of
+    HistTemporalNet. Algorithm (output law) unchanged, relative to the base direction b (-g or the L-BFGS two-loop
+    -H g of the same memory):
+        input  [x_std (d), g_std (d), b_std (d), S~ (m d), Y~ (m d), flags (m), emb(k)]
+        output v = b_std + W_dir h,  u_b = exp(l_b) v_b / RMS(v_b),  l_b = l0_b + max_log_dev tanh(W_mag h / max_log_dev)
+    The caller applies Delta = RMS_block(b) * u. Zero-initialised heads: untrained learner = base step exp(l0) b.
+    """
+
+    def __init__(self, d: int, n_obs: int, m: int, hidden: int = 64, n_layers: int = 2, emb_dim: int = 8,
+                 log_k: bool = True, max_log_dev: float = 10.0):
+        super().__init__()
+        self.d, self.n_obs, self.m, self.d_obs, self.max_log_dev = d, n_obs, m, 0, max_log_dev
+        self.blocks = blocks(d)
+        self.emb = IterationEmbedding(emb_dim, log_input=log_k)
+        layers, width = [], 3 * d + 2 * m * d + m + emb_dim
+        for _ in range(n_layers):
+            layers += [torch.nn.Linear(width, hidden), torch.nn.SiLU()]
+            width = hidden
+        self.body = torch.nn.Sequential(*layers)
+        self.head_dir, self.head_mag = torch.nn.Linear(width, d), torch.nn.Linear(width, len(self.blocks))
+        for lin in (self.head_dir, self.head_mag):
+            torch.nn.init.zeros_(lin.weight)
+            torch.nn.init.zeros_(lin.bias)
+        self.register_buffer("log_mag0", torch.zeros(len(self.blocks)))
+
+    def forward(self, x_std, g_std, b_std, k, hist) -> torch.Tensor:
+        """hist = (S~ [n, m, d], Y~ [n, m, d], flags [n, m]) already scaled (meta_b_direct._delta_hist)."""
+        S, Y, fl = hist
+        n = x_std.shape[0]
+        h = self.body(torch.cat([x_std, g_std, b_std, S.reshape(n, -1), Y.reshape(n, -1), fl,
+                                 self.emb(k, n)], 1))
+        v = b_std + self.head_dir(h)
         lm = self.log_mag0 + self.max_log_dev * torch.tanh(self.head_mag(h) / self.max_log_dev)
         u = torch.empty_like(v)
         for i, (a, b) in enumerate(self.blocks):
@@ -541,8 +587,12 @@ def build_direct(d: int, cfg: DirectConfig, ctrl_mean, ctrl_std, n_obs: int = 0,
     """n_obs: observation times of the problem (needed with cfg.obs_input: d_obs = 7 n_obs)."""
     torch.manual_seed(cfg.seed)
     if cfg.hist_m:                                    # history input (replaces the observations), raw coordinates
-        from .temporal_net import HistTemporalNet
         assert cfg.coords == "raw" and not cfg.obs_input and n_obs, "hist_m: raw coordinates, no obs input, n_obs"
+        if getattr(cfg, "hist_arch", "temporal") == "mlp":
+            net = HistMLPNet(d, n_obs, cfg.hist_m, hidden=cfg.hidden, n_layers=cfg.n_layers, emb_dim=cfg.emb_dim,
+                             log_k=cfg.log_k, max_log_dev=cfg.max_log_dev).to(ctrl_mean.dtype)
+            return DirectDelta(net, cfg, ctrl_mean, ctrl_std)
+        from .temporal_net import HistTemporalNet
         net = HistTemporalNet(d, n_obs, cfg.hist_m, hidden=cfg.hidden, n_layers=cfg.n_layers, emb_dim=cfg.emb_dim,
                               kernel=cfg.kernel, log_k=cfg.log_k, max_log_dev=cfg.max_log_dev).to(ctrl_mean.dtype)
         return DirectDelta(net, cfg, ctrl_mean, ctrl_std)

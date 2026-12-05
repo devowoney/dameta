@@ -112,7 +112,8 @@ def train_learner(cfg: DictConfig, step, d: int, ctrl_mean, ctrl_std):
                             kernel=int(dk.get("kernel", 5)),
                             # ICE cell 2 (2026-11-19): history input + L-BFGS base + Wolfe first step (as delta_exact)
                             hist_m=int(dk.get("hist_m", 0)), base=str(dk.get("base", "grad")),
-                            first_step=str(dk.get("first_step", "learner")))
+                            first_step=str(dk.get("first_step", "learner")),
+                            hist_arch=str(dk.get("hist_arch", "temporal")))   # M9 2026-12-04: shared MLP backbone
         learner = build_direct(d, ncfg, ctrl_mean, ctrl_std, n_obs=ptr.ccfg.n_obs)
         cache = dk.get("pairs_cache")
         pairs = collect_delta_pairs(make_tr(), xb_tr, cfg.method, float(cfg.lr), int(cfg.max_iter), float(cfg.tol),
@@ -236,7 +237,7 @@ def train_learner(cfg: DictConfig, step, d: int, ctrl_mean, ctrl_std):
         weak = cfg.constraint == "weak"
         pack = lambda xb: torch.cat([xb, torch.zeros(xb.shape[0], 3 * (n_obs - 1))], 1) if weak else xb  # noqa: E731
         va = problem(cfg, "val", uk["n_val"])
-        sup = ucfg.loss in ("state", "state_sum")        # M9 supervised rollout: truth x0 of train / val cases
+        sup = ucfg.loss in ("state", "state_sum", "state_obs")   # M9 supervised rollout: truth x0 of train / val cases
         hist = learner.fit(lambda idx: make_tr(idx), pack(xb_tr), va.cost(),
                            pack(va.x0_b),
                            log=lambda h: log.info("epoch %s", {k: round(v, 5) if isinstance(v, float) else v

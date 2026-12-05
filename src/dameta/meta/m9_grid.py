@@ -106,20 +106,40 @@ if GRID_V2:
     # 20 iterations on 100 cases, best epoch = q90 of J(x^10) over 200 val cases
     _GR = ("variant=greedy greedy.loss=hybrid greedy.n_epochs=10 greedy.episode_iters=20 greedy.batch=100 "
            "greedy.n_val=200 greedy.select_k=10 greedy.select_stat=q90")
+    # 2026-12-04 (pilot: "one structure" = the ML MODULE, not the algorithm). Every cell uses the same backbone
+    # (2 x 64 SiLU MLP + emb(k), as FreeUpdateNet); the algorithms of M6 / grid v1 come back where a gradient exists:
+    #   SO-C/D/E  delta_exact (gradient-relative step, l0 = median teacher step, backtrack; E: own L-BFGS memory
+    #             flattened into the MLP input, base = L-BFGS two-loop direction, first step = one Wolfe step)
+    #   UO-C/D/E  unsupervised delta of M6 cell 2 / grid v1 (hybrid loss, gradient-relative step, l0, K = 20 inner
+    #             chain (not used with memory, as M6 cell 2), backtrack; E = M6 cell 2 with the shared backbone)
+    #   SR-*      state loss |x0^K - x0_true|^2 / std^2 (unchanged, grid v2 records);  UR-* = SR with loss J
+    #   SO-A/B, UO-A/B (no gradient: the gradient-relative law does not apply) unchanged.
+    # Superseded grid-v2 records of these cells: tmp/archive/m9_v2_free/.
+    _DE64 = _DELTA_EXACT.replace("delta_exact.hidden=32", "delta_exact.hidden=64 delta_exact.n_layers=2")
+    _DF64 = _DELTA_FREE.replace("net.hidden=32", "net.hidden=64 net.n_layers=2")
     CELLS.update({
-        "SO-C": ("student_free", f"{_SF} student_free.use_grad=true", "1 grad / iter", "v2: free net + grad"),
-        "SO-D": ("student_free", f"{_SF} student_free.use_grad=true student_free.obs_input=true", "1 grad / iter",
-                 "v2: free net + grad + obs"),
+        "SO-C": ("delta_exact", _DE64, "1 grad / iter", "v3: delta_exact, shared MLP"),
+        "SO-D": ("delta_exact", f"{_DE64} delta_exact.obs_input=true delta_exact.obs_feat=y", "1 grad / iter",
+                 "v3: delta_exact + obs, shared MLP"),
+        "SO-E": ("delta_exact", f"{_DE64} {_HIST_DE} delta_exact.hist_arch=mlp", "1 grad / iter (+ Wolfe 1st step)",
+                 "v3: M6 cell 1 law (offline, horizon 1), shared MLP"),
         "UO-A": ("greedy", _GR, "1 fwd / iter", "v2: hybrid UO"),
         "UO-B": ("greedy", f"{_GR} greedy.obs_input=true", "1 fwd / iter", "v2: hybrid UO + obs"),
-        "UO-C": ("greedy", f"{_GR} greedy.use_grad=true", "1 grad / iter", "v2: hybrid UO + grad"),
-        "UO-D": ("greedy", f"{_GR} greedy.use_grad=true greedy.obs_input=true", "1 grad / iter",
-                 "v2: hybrid UO + grad + obs"),
+        "UO-C": ("delta", _DF64, "1 grad / iter", "v3: unsupervised delta (M6 cell 2 law, no memory), shared MLP"),
+        "UO-D": ("delta", f"{_DF64} delta.obs_input=true", "1 grad / iter", "v3: unsupervised delta + obs, shared MLP"),
+        "UO-E": ("delta", f"{_DF64} {_HIST_DF} delta.hist_arch=mlp", "1 grad / iter (+ Wolfe 1st step)",
+                 "v3: M6 cell 2, shared MLP"),
+        # SR: state loss only (pilot 2026-12-04: back to the older SR; the state + obs-misfit variant, loss state_obs,
+        # is kept in meta_a.py, its records in tmp/archive/m9_v3_srobs/)
         # UO-C(a) (pilot 2026-12-03): UO-C + the learner's OWN previous update x^k - x^{k-1} as input (detached data,
         # like the gradient; no (s, y) memory, no L-BFGS base, not column E). Selected explicitly (stage cells / train_eval
         # with 4th argument UO-Ca); "Ca" is not a column letter, so it is in neither ACTIVE_CELLS nor DEFERRED_CELLS.
         "UO-Ca": ("greedy", f"{_GR} greedy.use_grad=true greedy.prev_input=true", "1 grad / iter",
                   "v2: hybrid UO + grad + previous update"),
+        # UO-C(y) (pilot 2026-12-04): as UO-C(a), but the extra input is the gradient difference y = g^k - g^{k-1}
+        # (instead of the previous move); same base, loss, budget and seed. Selected explicitly (4th argument UO-Cy).
+        "UO-Cy": ("greedy", f"{_GR} greedy.use_grad=true greedy.prev_input=true greedy.prev_kind=grad_diff",
+                  "1 grad / iter", "v2: hybrid UO + grad + gradient difference"),
         **{f"UR-{c}": ("unroll", _roll("raw", c), "0 model calls" if c in "AB" else f"{K_ROLL} grad", "v2: raw J(x^K)")
            for c in "ABCD"},
     })

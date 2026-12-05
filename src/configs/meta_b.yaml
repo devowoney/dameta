@@ -61,6 +61,7 @@ delta:                        # UNSUPERVISED delta. output free (default, 2026-1
   base: grad                  # free + history: base direction grad (-g) | lbfgs (two-loop -H g of the own memory)
   first_step: learner         # free: learner | teacher (iteration 0 = one strong-Wolfe L-BFGS iteration, counted)
   safeguard: none             # free, INFERENCE: none | backtrack (reject + halve a move that did not decrease J)
+  hist_arch: temporal         # free + history: temporal (HistTemporalNet, M6) | mlp (shared M9 MLP backbone, HistMLPNet)
 
 supervised:
   hidden: 128
@@ -99,6 +100,7 @@ delta_exact:                  # SUPERVISED delta (2026-11-18): Delta_hat = -RMS(
   lbfgs_history: 50
   max_train_pairs: 0          # > 0: random subset of the train pairs
   hist_m: 0                   # > 0: history input = m most recent (s, y) pairs (L-BFGS memory), HistTemporalNet, no obs
+  hist_arch: temporal         # history network: temporal (HistTemporalNet, M6) | mlp (shared M9 MLP backbone, HistMLPNet)
   base: grad                  # history: base direction of the output law: grad (-g) | lbfgs (two-loop -H g, same memory)
   horizon: 1                  # target = teacher displacement over h steps x^{k+h} - x^k (delayed; capped at the end)
   safeguard: none             # INFERENCE: none | backtrack (reject + halve a move whose J did not decrease; no extra run)
@@ -139,6 +141,7 @@ greedy:                       # M5 cell 3: free update without gradient, online 
   teacher_lr: 1.0
   select_stat: median          # median | q90 (best epoch)
   prev_input: false            # M9 UO-C(a): own previous update as input (detached data, hybrid loss only)
+  prev_kind: move              # move (UO-C(a)) | grad_diff: y = g^k - g^{k-1} (UO-C(y)); used when prev_input
 
 unroll:                       # learned optimization (M5 cells 5 = use_grad true / 7 = use_grad false)
   K: 20                       # fixed step budget (sweep {5, 10, 20, 50})
@@ -158,6 +161,7 @@ unroll:                       # learned optimization (M5 cells 5 = use_grad true
   loss: final                 # final: J(x^K)/J(x^0) | sum: mean_m J(x^m)/J(x^0) (speed-weighted, 2026-11-16)
   base: none                  # none | lbfgs (ICE cell 3: move = L-BFGS direction of its own moves + learned correction)
   safeguard: none             # none | backtrack (base lbfgs: reject + halve a move whose J did not decrease; no extra run)
+  w_obs: 1.0                  # loss state_obs (M9 SR, 2026-12-04): weight of the observation-misfit term
 
 learned_grad:                 # M5 cell 8: adjoint-free learned gradient (grad J_o from one forward run)
   surrogate_emulator: rho275  # supervision = this emulator's autodiff (grad J_o, or one-interval Jacobians)

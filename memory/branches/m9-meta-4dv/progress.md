@@ -184,3 +184,45 @@
   tables (rows only, no conclusions). Git: nothing committed (user-only).
 - 2026-12-03: src/scripts/lists/m9_*.txt (8 UO-C(a) lists, untracked) deleted on user request (regenerable with
   src/scripts/m9_lists.py, stages cells / train_eval with 4th argument UO-Ca). Tracked ice_* / m8* lists kept.
+- 2026-12-04 GRID v3 code (decisions.md 2026-12-04): meta_b_direct.py HistMLPNet + DirectConfig.hist_arch; run_meta_b.py
+  passes delta.hist_arch, SR truth for loss state_obs; meta_a.py loss state_obs + obs_misfit (w_obs); configs/meta_b.yaml
+  delta.hist_arch / delta_exact.hist_arch / unroll.w_obs; m9_grid.py GRID_V2 cells SO-C/D/E, UO-C/D/E, SR-*;
+  report_m9_summary.py + UO-E row. src/scripts/m9_campaign.py (watchdog) is MISSING from the worktree (never committed;
+  only __pycache__ left) -> needs rewriting before the full v3 campaign. Smoke + full SO-E check (E1 | F1-truth strong /
+  weak, 200 test) jobs 89915-89918 (212, 214, 216, 211), list src/scripts/lists/m9_smoke_v3_*.txt, groups smoke_v3 /
+  check_v3_F1_o40_fg. v2 records of the changed cells to be archived to tmp/archive/m9_v2_free/ before the v3 campaign.
+- 2026-12-04 00:50 v3 smoke OK (16/18 at first; SO-D / UO-D failed only on the smoke's train.n_train=40 vs the 1000-case
+  pair cache, re-run with full train set OK, job 89924). Full SO-E check (E1 | F1-truth, 200 test, shared-MLP SO-E):
+  strong IC 2.01 vs teacher 2.09, traj 9.17 vs 9.16, cost to 1.01 J*_T 19.5 vs 18.5 [0.99], median grads 20 = 20;
+  weak IC 2.03 vs 2.08, traj 9.23 vs 9.28, cost 27.7 vs 24.6 [0.97], median grads 29 = 29 (mean 56 vs 36, long tail).
+  CAMPAIGN v3 LAUNCHED (pilot "go ahead"): gate job 89927 (215) archived v2 records of the 10 changed cells to
+  tmp/archive/m9_v2_free/ and runs the watchdog (src/scripts/m9_campaign.py, state tmp/logs/m9/campaign_v3/), 220 tasks,
+  24 jobs x 4 runs. Reports after: M9_OBS=_o40_fg M9_NTRAIN=10 python src/report_m9_summary.py {osse,ose} (sbatch).
+- 2026-12-04 ~10:50 PARTIAL v3 tables (pilot request, campaign at 214/220 records): report job 90147 ->
+  tmp/results/m9/m9_summary_{osse,ose}_o40_fg{,_strong,_weak}.md, m9_table_{osse,ose}_o40_fg.md, combined
+  m9_full_tables_o40_fg.md (tmp/scripts/full_tables_v3.py). v2 report files copied to tmp/archive/m9_v2_free/reports/.
+  Missing at that time: OSE UO-C (L1 f1/f2 weak, f2 strong) and UO-D (f2 strong / weak) -> regenerate when done.
+- 2026-12-04 ~11:00 SR reverted to state loss (decisions.md): tmp/scripts/restore_sr_v2.sh swapped records (176 v2 SR
+  records back); reports regenerated (job 90151) + m9_full_tables_o40_fg.md. OSE UO-C still partial (5/6 strong, 4/6 weak).
+- 2026-12-04 14:11 CAMPAIGN v3 DONE (220/220). Reports regenerated (job 90230, 212) + combined full tables (job 90231):
+  tmp/results/m9/m9_full_tables_o40_fg.md (complete, every cell fully pooled). Pilot request "full tables + results
+  summary and opinions": tmp/results/m9/m9_results_summary_o40_fg.md (findings.md not touched).
+- 2026-12-04 pilot: objective = meta learner converges as fast as L-BFGS with gradient-only information (no cost gain
+  needed). UO-C(a) analysis: its records sit on the grid-v2 free greedy UO-C (no step control), not on the v3 UO-C row;
+  vs v2 UO-C it improves 3/4 settings. Caveat added to m9_results_summary_o40_fg.md item 6.
+- 2026-12-04 UO-C(y) (pilot: "test UO-C(a) with g^k - g^{k-1} as the additional input instead of the previous move").
+  Same base / loss / budget / seed as UO-C(a) (v2 free greedy net, hybrid loss), only the extra input changes:
+  y = g^k - g^{k-1} per block / max(RMS g^k, RMS g^{k-1}), detached, zero at k = 0. Code: meta_greedy.py
+  GreedyConfig.prev_kind (move | grad_diff) + GreedyOptimizer.prev_feat (training + run_greedy); configs/meta_b.yaml
+  greedy.prev_kind; m9_grid.py cell UO-Cy; report_m9_summary.py row UO-C(y); tmp/scripts/full_tables_v3.py row.
+  Lists: src/scripts/lists/m9_uocy_all.txt (22 problems, test train+infer && 10 train cases; tmp/scripts/mk_uocy_list.py),
+  split m9_uocy_{0..5}.txt. Smoke 90244 (212, E1 | F1-truth strong + weak, tiny budgets, group smoke_uocy);
+  campaign jobs 90245-90250 (210, 211, 213, 214, 215, 216; 4 CPUs each) afterok smoke.
+- 2026-12-05 UO-C(y) campaign DONE (smoke 90244 + jobs 90245-90250, 22/22 test + train records, no traceback).
+  Reports regenerated in 4 parallel jobs (90426-90429) + full tables (90430): m9_full_tables_o40_fg.md now has the
+  UO-C(y) row (test IC 13.7 / 1.67e3 / 7.94 / 3.09e3 for OSSE s / w, OSE s / w; 243 diverged OSE weak).
+- 2026-12-05 PAUSED (pilot: stop, come back after another fix). Removed the 23 untracked m9 run lists, then (pilot) the 7 tracked ice_/m8 lists (src/scripts/lists/ gone; regenerable with ice_lists.py / m8_lists.py); watchdog moved to tmp/scripts/campaign/ (m9_campaign.py, m9_campaign_v3.sh, path updated). in
+  src/scripts/lists/ (v3 smoke / check / report / tasks json, UO-C(y) lists; regenerable with src/scripts/m9_lists.py,
+  tmp/scripts/mk_uocy_list.py). Next on return: shared MLP body module + memory ladder on the v3 delta path
+  (UO-C + y, + one (s, y) pair, + 10 pairs without L-BFGS base, vs UO-E); C(y) output not scaled with |g|.
+- 2026-12-05: memory/branches/m9-meta-4dv/uo_versions.md written (pilot request): UO versions v1 / v2 raw J / v2 hybrid / C(a) / v3 / C(y) — loss, input, output law, safeguards, code path, pooled results.
