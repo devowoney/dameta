@@ -769,3 +769,259 @@ pooled OSSE / OSE: `python src/report_m9_phys.py {osse|ose} {all|strong|weak}`. 
 tmp/results/m9/phys_cache/ (rebuilt automatically when absent). Jobs 90898–90903 and 90959–90961, all COMPLETED.
 Checks printed by the script: every attractor trajectory bounded (100/100) for all models; truth cloud inside the
 trapping ball (fraction 1.0000); teacher x⁰ equal to the stored first guess in every problem.
+
+## 11. Dynamical consistency of the analysed initial condition — unbalanced error, relaxation to the attractor and initialization shock [2026-12-07]
+
+Sources (m9-meta-4dv worktree, M9_OBS=_o40_fg): tmp/results/m9/m9_physdyn_frameworks_o40_fg{,_strong,_weak}.md
+(src/report_m9_phys_dyn.py), per-case values tmp/results/m9/phys_dyn/<scope>_o40_fg_<group>_cases.csv. Same records,
+cases, groups and attractor clouds as §10. Post-hoc: the stored analyses are re-integrated; no optimisation was re-run.
+Seed 0. All values are medians over the pooled cases of a group unless stated otherwise.
+
+### Summary
+- **The 4D-Var analysis carries an unbalanced error component of fixed size.** Decomposed on the covariant Lyapunov
+  vectors (CLVs) of the true dynamics, the L-BFGS analysis error has a component of 1.1–1.2 along the stable
+  (attractor-normal) direction in all seven groups, with and without model error. With a perfect model it is the
+  largest of the three components (stable 1.1, neutral 0.74, unstable 0.31; 51 % of the squared error). The first
+  guess has 0.10–0.11, so the stable component is produced by the assimilation, not inherited from the background:
+  4D-Var removes the observable (unstable and neutral) error and leaves the unobservable one. Adam and the imitating
+  learner SO-E reproduce it to two digits.
+- **The imbalance is a short transient.** Integrated with the estimation model, the analysed trajectories return to the
+  attractor in 14–24 steps (0.14–0.24 TU, the first 9–15 % of the window; 92–100 % of cases within the window). By
+  t = 40 the stable component has decayed to the model-error level of the true state, and the trajectories end on the
+  same attractor as the true state (D_true at t = 660 equal to the true-state value). The initialization shock
+  (tendency 9–13 % away from that of the nearest attractor state at t0) has vanished by t = 40. No classical analysis
+  blows up, including with the bad emulators (GD: 1 case of 800).
+- **Learners closer to balance are those that stop early.** UO-C/D/E, SO-D and UR-D have smaller stable components
+  (0.2–0.8), relax faster (5–24 steps) and produce weaker shocks, but their total error is larger than the teacher's
+  (§10: incomplete descent). SR-D, trained on the true state, has the smallest total and stable errors (0.8–1.2 and
+  0.21–0.37).
+- **Emulators tolerate a bounded imbalance; the unstable unsupervised cells exceed it.** UO-A, UO-B, UO-C(a) and UO-C(y)
+  start 1.6–34 off the attractor, shock the model (tendency anomaly 0.3–4.2) and need 21–71 steps to relax. With an
+  emulator they blow up in up to 49 % of cases (UO-C(a)/(y): 24–49 % in every emulator group; UO-A: 48 % with the bad
+  OSSE emulators); with the physical models in at most 2 %. Pooled over all methods and groups, emulator trajectories
+  never blow up when the analysis starts within 5 of the attractor, in 0.8 % of cases from 5–10 and in 56 % beyond 10;
+  physical-model trajectories in 0.4 % beyond 10. This identifies extrapolation of the emulator outside its training
+  distribution as the mechanism of the forecast blow-ups of §8–9.
+
+### 11.1 Methods
+**Notation.** x0_a analysis, x_t(t) truth, x_a(t) = M_est^t(x0_a) the analysed trajectory integrated with the
+estimation model (the 4D-Var model) without model error (weak constraint: the initial condition only), e(t) = x_a(t) −
+x_t(t); t in model steps (dt = 0.01; window 160, forecast end 660).
+
+**(1) CLV decomposition of the error.** At the true state x_t(t), in the dynamics of the TRUTH model: u = unstable CLV
+(first backward Lyapunov vector, forward QR iteration of the tangent-linear model along the truth from the past), f̂ =
+neutral CLV (flow direction f(x_t)/|f(x_t)|), s = stable CLV (last forward Lyapunov vector, backward QR iteration of
+the transposed tangent-linear model along the truth future). The error is written e = a_u u + a_0 f̂ + a_s s (unit
+vectors, 3 × 3 solve); s_share = a_s² / (a_u² + a_0² + a_s²). |a_s| measures the attractor-normal (unbalanced) part of
+the error, |a_0| the timing (along-flow) part and |a_u| the growing part. Decomposition at t = 0, 10, 20, 40, 160
+along x_a(t) (linear; meaningful while |e(t)| is small). The tangent-linear model is the exact Jacobian of the RK4 step
+(autodiff). Past: a 500-step proxy history (the truth-attractor cloud trajectory ending nearest to x_t(−105),
+re-integrated; backward L63 integration diverges in finite time) followed by the stored 105-step truth history; future:
+the stored 660-step truth.
+
+**(2) Relaxation.** D_est(t), D_true(t): distance of x_a(t) to the estimation- and truth-model attractor clouds of §10
+(sampling floor ≈ 0.022). t_relax = first step with D_est ≤ 0.1 (≈ 4× the floor) within the window; blown = trajectory
+non-finite or |x| > 10³ within 660 steps.
+
+**(3) Initialization shock.** Effective tendency of the estimation model f_M(x) = (M_est(x) − x)/dt at x_a(t) and at
+its nearest estimation-attractor point x_nn; relative tendency anomaly r_f = |f_M(x) − f_M(x_nn)| / |f_M(x_nn)| at t =
+0, 10, 40, 160. The energy-rate anomaly dE = x·f_M(x) − x_nn·f_M(x_nn) (E = |x|²/2) was also computed but has no
+systematic sign or size for convergent methods (L-BFGS: 49–64 % of cases negative; interquartile range −104 to +51 with
+the perfect model) and is not used below.
+
+**Checks.** Lyapunov spectra from the forward QR iteration: (0.87, 0.010, −14.8) for F1, (0.96, 0.006, −15.9) for F2,
+(0.85, 0.009, −14.5) for L1. The plane spanned by the first two backward vectors coincides with the local attractor
+sheet of the §10 clouds (median |cos| of the normals 0.9999995). Convergence: u against a 1.5-TU past, median |cos|
+0.985–0.995; s against a 1-TU future, |cos| = 1 − 10⁻¹². Median condition number of the CLV basis ≈ 5 (a few
+near-degenerate bases inflate the means of |a_u| and |a_0|; medians are reported). Proxy-history junction: median
+distance 0.022 (max 2.3).
+
+### 11.2 Results
+
+**Table 11.1 — Analysis error at t0 and its stable (attractor-normal) component: |e| / |a_s| [s_share], median.**
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| first guess | 4.4 / 0.11 [0.0004] | 4.4 / 0.11 [0.0004] | 4.4 / 0.11 [0.0004] | 3.5 / 0.096 [0.0008] | 3.5 / 0.096 [0.0008] | 3.5 / 0.096 [0.0008] | 3.5 / 0.096 [0.0008] |
+| **L-BFGS (teacher)** | 1.5 / 1.1 [0.51] | 1.7 / 1.1 [0.28] | 2.2 / 1.1 [0.10] | 1.8 / 1.1 [0.23] | 3.4 / 1.2 [0.046] | 2.6 / 1.1 [0.065] | 2.8 / 1.1 [0.047] |
+| Adam | 1.6 / 1.1 [0.46] | 1.8 / 1.1 [0.22] | 2.2 / 1.2 [0.095] | 1.8 / 1.1 [0.22] | 3.6 / 1.1 [0.039] | 2.7 / 1.0 [0.051] | 2.9 / 1.0 [0.039] |
+| Adagrad | 1.7 / 1.1 [0.34] | 2.3 / 1.1 [0.10] | 3.1 / 1.1 [0.043] | 1.9 / 0.99 [0.15] | 3.9 / 0.98 [0.027] | 3.3 / 0.92 [0.026] | 3.7 / 0.94 [0.021] |
+| GD | 2.3 / 1.4 [0.16] | 2.4 / 0.98 [0.070] | 3.0 / 0.97 [0.039] | 4.0 / 1.4 [0.059] | 4.6 / 0.99 [0.014] | 3.6 / 0.91 [0.025] | 4.1 / 1.1 [0.021] |
+| SO-E | 1.5 / 1.1 [0.51] | 1.8 / 1.1 [0.27] | 2.2 / 1.1 [0.096] | 1.8 / 1.1 [0.23] | 3.5 / 1.0 [0.030] | 2.7 / 1.0 [0.055] | 2.9 / 1.1 [0.040] |
+| UO-E | 1.8 / 0.98 [0.33] | 2.3 / 0.84 [0.085] | 3.6 / 0.40 [0.0041] | 2.0 / 0.78 [0.10] | 3.7 / 0.95 [0.022] | 3.3 / 0.22 [0.0020] | 3.6 / 0.20 [0.0013] |
+| UO-C | 2.2 / 0.79 [0.12] | 2.5 / 0.70 [0.039] | 3.3 / 0.73 [0.019] | 2.3 / 0.40 [0.017] | 4.4 / 0.51 [0.010] | 3.6 / 0.41 [0.0079] | 4.0 / 0.31 [0.0032] |
+| UO-D | 1.9 / 0.79 [0.16] | 2.5 / 0.62 [0.035] | 3.2 / 0.55 [0.013] | 2.1 / 0.60 [0.048] | 4.6 / 0.52 [0.0078] | 3.7 / 0.45 [0.0087] | 3.6 / 0.38 [0.0057] |
+| SO-D | 2.3 / 0.55 [0.053] | 3.0 / 0.42 [0.0074] | 3.1 / 0.50 [0.0093] | 2.6 / 0.33 [0.0052] | 4.1 / 0.31 [0.0022] | 3.5 / 0.37 [0.0052] | 3.7 / 0.38 [0.0043] |
+| UR-D | 2.9 / 0.71 [0.033] | 3.2 / 0.76 [0.023] | 3.9 / 0.49 [0.0060] | 2.8 / 0.34 [0.010] | 4.4 / 0.45 [0.0051] | 3.8 / 0.47 [0.0057] | 3.9 / 0.45 [0.0061] |
+| SR-D | 0.97 / 0.37 [0.081] | 1.1 / 0.34 [0.041] | 1.2 / 0.34 [0.021] | 0.80 / 0.22 [0.025] | 1.0 / 0.23 [0.010] | 0.93 / 0.21 [0.013] | 0.96 / 0.21 [0.014] |
+| SO-A | 4.6 / 0.25 [0.0012] | 4.3 / 0.26 [0.0013] | 4.4 / 0.25 [0.0011] | 3.6 / 0.28 [0.0028] | 3.7 / 0.23 [0.0026] | 3.8 / 0.28 [0.0023] | 3.7 / 0.17 [0.0012] |
+| UR-A | 4.4 / 0.76 [0.018] | 4.4 / 0.29 [0.0026] | 4.5 / 0.43 [0.0055] | 3.4 / 0.19 [0.0013] | 5.3 / 1.3 [0.028] | 4.5 / 0.38 [0.0036] | 3.9 / 0.34 [0.0046] |
+| UO-A | 38 / 13 [0.035] | 15 / 5.7 [0.025] | 35 / 21 [0.066] | 18 / 10 [0.059] | 18 / 5.7 [0.041] | 15 / 6.8 [0.032] | 19 / 11 [0.061] |
+| UO-B | 43 / 36 [0.26] | 20 / 16 [0.11] | 18 / 7.3 [0.057] | 13 / 7.5 [0.080] | 30 / 25 [0.17] | 14 / 5.0 [0.039] | 14 / 6.2 [0.058] |
+| UO-C(a) | 20 / 7.4 [0.039] | 28 / 6.9 [0.025] | 20 / 12 [0.082] | 5.2 / 2.1 [0.10] | 12 / 3.3 [0.028] | 20 / 11 [0.078] | 12 / 5.9 [0.031] |
+| UO-C(y) | 12 / 5.8 [0.19] | 16 / 8.0 [0.096] | 14 / 7.9 [0.040] | 6.0 / 4.4 [0.19] | 21 / 7.8 [0.027] | 10 / 5.3 [0.053] | 12 / 8.2 [0.090] |
+
+Unstable / neutral components |a_u| / |a_0| (median): first guess 1.9 / 4.3 (OSSE), 1.4 / 3.9 (OSE); L-BFGS 0.31 / 0.74
+(perfect), 0.57 / 1.3 (OSSE E good), 1.5 / 2.2 (OSSE E bad), 0.76 / 1.4 (F1), 3.3 / 4.4 (F2), 2.1 / 3.0 (OSE E good),
+2.4 / 3.6 (OSE E bad); SO-E within 0.1 of L-BFGS except F2 (3.4 / 5.0).
+
+**Table 11.2 — Stable component along the analysed trajectory: |a_s| at t = 10 / t = 40, median.** The true-state row
+(x_t integrated with the estimation model) gives the level set by model error alone.
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| true state | 0 / 0 | 0.067 / 0.065 | 0.25 / 0.27 | 0.076 / 0.065 | 0.46 / 0.37 | 0.18 / 0.17 | 0.35 / 0.37 |
+| first guess | 0.11 / 0.049 | 0.13 / 0.11 | 0.32 / 0.29 | 0.087 / 0.063 | 0.45 / 0.36 | 0.25 / 0.15 | 0.41 / 0.35 |
+| **L-BFGS (teacher)** | 0.23 / 0.0046 | 0.32 / 0.067 | 0.49 / 0.25 | 0.27 / 0.064 | 0.56 / 0.38 | 0.46 / 0.17 | 0.63 / 0.38 |
+| Adam | 0.23 / 0.0047 | 0.32 / 0.070 | 0.48 / 0.25 | 0.26 / 0.064 | 0.55 / 0.44 | 0.47 / 0.17 | 0.63 / 0.38 |
+| SO-E | 0.23 / 0.0046 | 0.32 / 0.067 | 0.48 / 0.25 | 0.27 / 0.064 | 0.56 / 0.39 | 0.45 / 0.17 | 0.65 / 0.37 |
+| UO-C | 0.21 / 0.0084 | 0.24 / 0.079 | 0.39 / 0.26 | 0.15 / 0.062 | 0.55 / 0.40 | 0.31 / 0.17 | 0.45 / 0.35 |
+| SR-D | 0.076 / 0.0033 | 0.12 / 0.069 | 0.29 / 0.26 | 0.086 / 0.059 | 0.44 / 0.42 | 0.23 / 0.17 | 0.40 / 0.37 |
+| UO-A | 14 / 1.4 | 2.3 / 1.5 | 10 / 7.5 | 2.4 / 4.0 | 2.9 / 1.2 | 3.2 / 1.4 | 6.3 / 1.8 |
+| UO-B | 7.2 / 5.4 | 4.2 / 2.2 | 3.3 / 1.8 | 3.1 / 0.70 | 5.2 / 4.2 | 1.6 / 1.1 | 3.0 / 1.7 |
+| UO-C(a) | 4.3 / 1.5 | 2.1 / 0.31 | 1.9 / 0.48 | 0.68 / 0.13 | 1.7 / 0.35 | 1.1 / 0.34 | 1.7 / 0.70 |
+| UO-C(y) | 1.7 / 0.22 | 1.8 / 0.30 | 1.2 / 0.41 | 1.2 / 0.11 | 1.6 / 2.3 | 1.0 / 0.28 | 0.73 / 0.38 |
+
+**Table 11.3 — Relaxation of the analysed trajectory to the estimation-model attractor: D_est at t = 0 / 10 / 20 / 40,
+median.** Sampling floor ≈ 0.022.
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| true state | 0.025 / 0.024 / 0.022 / 0.021 | 0.067 / 0.036 / 0.026 / 0.022 | 0.31 / 0.12 / 0.065 / 0.040 | 0.088 / 0.039 / 0.024 / 0.019 | 0.46 / 0.099 / 0.043 / 0.022 | 0.18 / 0.070 / 0.042 / 0.024 | 0.47 / 0.22 / 0.094 / 0.036 |
+| first guess | 0.072 / 0.031 / 0.024 / 0.021 | 0.025 / 0.025 / 0.023 / 0.023 | 0.26 / 0.11 / 0.064 / 0.040 | 0.021 / 0.020 / 0.019 / 0.018 | 0.34 / 0.077 / 0.040 / 0.022 | 0.14 / 0.058 / 0.036 / 0.024 | 0.42 / 0.17 / 0.087 / 0.033 |
+| **L-BFGS (teacher)** | 0.82 / 0.19 / 0.058 / 0.022 | 0.86 / 0.26 / 0.076 / 0.026 | 0.90 / 0.37 / 0.15 / 0.047 | 0.91 / 0.20 / 0.058 / 0.021 | 0.86 / 0.17 / 0.052 / 0.023 | 0.86 / 0.25 / 0.076 / 0.027 | 0.93 / 0.37 / 0.15 / 0.040 |
+| Adam | 0.82 / 0.19 / 0.058 / 0.022 | 0.87 / 0.26 / 0.075 / 0.027 | 0.90 / 0.38 / 0.16 / 0.048 | 0.92 / 0.21 / 0.061 / 0.021 | 0.85 / 0.17 / 0.055 / 0.023 | 0.80 / 0.23 / 0.073 / 0.028 | 0.91 / 0.35 / 0.14 / 0.040 |
+| GD | 1.1 / 0.24 / 0.071 / 0.026 | 0.81 / 0.23 / 0.073 / 0.029 | 0.94 / 0.35 / 0.17 / 0.055 | 1.1 / 0.28 / 0.10 / 0.030 | 0.74 / 0.15 / 0.050 / 0.025 | 0.73 / 0.21 / 0.071 / 0.030 | 1.0 / 0.40 / 0.16 / 0.050 |
+| SO-E | 0.82 / 0.19 / 0.057 / 0.022 | 0.85 / 0.25 / 0.076 / 0.026 | 0.88 / 0.36 / 0.15 / 0.047 | 0.91 / 0.20 / 0.059 / 0.021 | 0.76 / 0.17 / 0.054 / 0.021 | 0.83 / 0.23 / 0.074 / 0.027 | 0.89 / 0.34 / 0.14 / 0.040 |
+| UO-C | 0.63 / 0.14 / 0.049 / 0.021 | 0.54 / 0.16 / 0.057 / 0.025 | 0.68 / 0.29 / 0.14 / 0.045 | 0.31 / 0.078 / 0.034 / 0.020 | 0.39 / 0.086 / 0.037 / 0.021 | 0.30 / 0.10 / 0.045 / 0.023 | 0.39 / 0.16 / 0.077 / 0.034 |
+| SR-D | 0.31 / 0.074 / 0.035 / 0.021 | 0.26 / 0.083 / 0.038 / 0.023 | 0.41 / 0.17 / 0.078 / 0.040 | 0.18 / 0.055 / 0.030 / 0.020 | 0.54 / 0.12 / 0.047 / 0.022 | 0.30 / 0.099 / 0.045 / 0.024 | 0.57 / 0.25 / 0.11 / 0.037 |
+| UO-A | 14 / 3.6 / 1.5 / 0.19 | 4.9 / 1.6 / 0.46 / 0.077 | 20 / 11 / 11 / 5.7 | 9.6 / 2.7 / 0.85 / 0.094 | 5.0 / 1.9 / 0.55 / 0.047 | 6.6 / 2.4 / 0.94 / 0.17 | 10 / 5.4 / 2.7 / 0.44 |
+| UO-B | 34 / 10 / 6.3 / 0.85 | 14 / 3.9 / 1.7 / 0.48 | 7.4 / 3.2 / 1.6 / 0.56 | 5.2 / 1.8 / 0.52 / 0.044 | 21 / 4.9 / 2.1 / 0.45 | 3.9 / 1.4 / 0.40 / 0.075 | 5.2 / 3.1 / 1.7 / 0.37 |
+| UO-C(a) | 6.0 / 1.6 / 0.55 / 0.074 | 7.2 / 1.7 / 0.53 / 0.081 | 9.6 / 1.5 / 0.77 / 0.18 | 1.6 / 0.44 / 0.12 / 0.028 | 2.9 / 0.76 / 0.20 / 0.031 | 8.3 / 0.87 / 0.29 / 0.050 | 5.0 / 1.5 / 0.68 / 0.096 |
+| UO-C(y) | 5.4 / 1.4 / 0.27 / 0.037 | 6.7 / 1.2 / 0.39 / 0.054 | 7.6 / 0.94 / 0.42 / 0.077 | 3.4 / 0.83 / 0.25 / 0.033 | 8.1 / 2.0 / 0.62 / 0.067 | 3.9 / 0.64 / 0.22 / 0.039 | 5.6 / 0.55 / 0.22 / 0.050 |
+
+**Table 11.4 — Relaxation time and blow-ups: t_relax in steps, median [% of cases relaxed within the window] / % of
+trajectories blown up within 660 steps.**
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| true state | 0 [100] / 0 | 0 [99] / 0 | 11 [91] / 0 | 0 [99] / 0 | 10 [100] / 0 | 5 [97] / 0 | 17 [90] / 0 |
+| first guess | 0 [100] / 0 | 0 [99] / 0 | 10 [91] / 0 | 0 [98] / 0 | 8 [98] / 0 | 3 [98] / 0 | 14 [91] / 0 |
+| **L-BFGS (teacher)** | 15 [100] / 0 | 18 [99] / 0 | 24 [96] / 0 | 16 [99] / 0 | 14 [99] / 0 | 17 [97] / 0 | 23 [92] / 0 |
+| Adam | 15 [100] / 0 | 17 [98] / 0 | 24 [96] / 0 | 16 [99] / 0 | 14 [100] / 0 | 17 [97] / 0 | 22 [92] / 0 |
+| Adagrad | 15 [100] / 0 | 18 [97] / 0 | 25 [95] / 0 | 14 [99] / 0 | 13 [100] / 0 | 16 [96] / 0 | 23 [90] / 0 |
+| GD | 16 [100] / 0 | 17 [96] / 0 | 24 [91] / 0.1 | 20 [97] / 0 | 13 [99] / 0 | 16 [93] / 0 | 22 [84] / 0 |
+| SO-E | 15 [100] / 0 | 18 [99] / 0 | 24 [96] / 0 | 16 [99] / 0 | 14 [99] / 0 | 17 [97] / 0 | 22 [92] / 0 |
+| UO-E | 15 [100] / 0 | 15 [99] / 0 | 16 [96] / 0 | 14 [99] / 0 | 13 [100] / 0 | 8 [97] / 0 | 15 [93] / 0 |
+| UO-C | 13 [100] / 0 | 14 [99] / 0 | 24 [95] / 0 | 8 [99] / 0 | 9 [99] / 0 | 10 [97] / 0 | 14 [91] / 0 |
+| UO-D | 14 [100] / 0 | 13 [98] / 0 | 19 [96] / 0 | 11 [99] / 0 | 8 [100] / 0 | 9 [97] / 0 | 16 [93] / 0 |
+| SO-D | 11 [100] / 0 | 9 [99] / 0 | 18 [96] / 0 | 5 [99] / 0 | 10 [100] / 0 | 12 [97] / 0 | 15 [93] / 0 |
+| SR-D | 8 [100] / 0 | 8 [99] / 0 | 15 [91] / 0 | 5 [99] / 0 | 12 [99] / 0 | 10 [96] / 0 | 19 [90] / 0 |
+| UO-A | 44 [95] / 0 | 30 [86] / 0.5 | 71 [41] / 47.9 | 36 [91] / 0 | 33 [98] / 0 | 42 [86] / 0 | 49 [77] / 10.2 |
+| UO-B | 58 [92] / 0 | 49 [78] / 11.6 | 49 [76] / 3.0 | 32 [97] / 0 | 48 [90] / 0 | 31 [88] / 0 | 44 [73] / 5.5 |
+| UO-C(a) | 36 [96] / 0 | 32 [73] / 26.2 | 43 [55] / 40.1 | 21 [96] / 0 | 26 [99] / 0 | 29 [48] / 49.2 | 34 [56] / 33.9 |
+| UO-C(y) | 27 [99] / 0 | 31 [73] / 24.5 | 29 [48] / 44.1 | 27 [97] / 2.0 | 36 [93] / 0 | 25 [60] / 36.9 | 27 [48] / 48.2 |
+
+Long-term attractor (D_true at t = 660, median, group order of the tables): true state 0.022 / 0.070 / 0.27 / 0.063 /
+0.46 / 0.16 / 0.38; L-BFGS 0.023 / 0.071 / 0.28 / 0.063 / 0.38 / 0.16 / 0.39; SO-E, UO-C and SR-D within 0.08 of the
+true state in every group.
+
+**Table 11.5 — Blow-up fraction as a function of the initial distance D_est(t0), pooled over all methods, problems and
+cases.**
+
+| D_est(t0) | ≤ 0.5 | 0.5–1 | 1–2 | 2–5 | 5–10 | > 10 |
+|---|---|---|---|---|---|---|
+| emulators (E1, E2, E1b, E2b): % blown (cases) | 0 (40 350) | 0 (15 866) | 0 (11 104) | 0 (7 448) | 0.8 (2 764) | 55.6 (5 460) |
+| physical L63 (F1, F2): % blown (cases) | 0 (15 722) | 0 (5 894) | 0 (4 123) | 0 (2 167) | 0 (942) | 0.4 (1 739) |
+
+**Table 11.6 — Initialization shock: relative tendency anomaly r_f at t = 0 / 10 / 40, median.**
+
+| row | OSSE perfect | OSSE E good | OSSE E bad | OSE F1 good | OSE F2 bad | OSE E good | OSE E bad |
+|---|---|---|---|---|---|---|---|
+| true state | 0.0026 / 0.0022 / 0.0019 | 0.0074 / 0.0037 / 0.0023 | 0.033 / 0.013 / 0.0041 | 0.012 / 0.0050 / 0.0021 | 0.070 / 0.015 / 0.0021 | 0.022 / 0.0075 / 0.0024 | 0.064 / 0.023 / 0.0041 |
+| first guess | 0.010 / 0.0035 / 0.0020 | 0.0025 / 0.0023 / 0.0021 | 0.032 / 0.011 / 0.0043 | 0.0023 / 0.0020 / 0.0019 | 0.056 / 0.011 / 0.0019 | 0.019 / 0.0059 / 0.0023 | 0.056 / 0.017 / 0.0037 |
+| **L-BFGS (teacher)** | 0.11 / 0.025 / 0.0025 | 0.094 / 0.028 / 0.0029 | 0.096 / 0.040 / 0.0056 | 0.12 / 0.029 / 0.0027 | 0.13 / 0.025 / 0.0022 | 0.091 / 0.028 / 0.0028 | 0.10 / 0.039 / 0.0048 |
+| Adam | 0.11 / 0.025 / 0.0026 | 0.096 / 0.028 / 0.0030 | 0.099 / 0.040 / 0.0058 | 0.12 / 0.029 / 0.0028 | 0.13 / 0.026 / 0.0024 | 0.081 / 0.025 / 0.0028 | 0.10 / 0.037 / 0.0049 |
+| GD | 0.18 / 0.033 / 0.0031 | 0.092 / 0.024 / 0.0033 | 0.10 / 0.037 / 0.0067 | 0.19 / 0.046 / 0.0043 | 0.12 / 0.024 / 0.0026 | 0.090 / 0.025 / 0.0033 | 0.11 / 0.044 / 0.0060 |
+| SO-E | 0.11 / 0.025 / 0.0025 | 0.093 / 0.028 / 0.0029 | 0.092 / 0.039 / 0.0057 | 0.12 / 0.029 / 0.0027 | 0.12 / 0.023 / 0.0021 | 0.086 / 0.027 / 0.0028 | 0.097 / 0.037 / 0.0047 |
+| UO-E | 0.10 / 0.023 / 0.0024 | 0.068 / 0.019 / 0.0026 | 0.046 / 0.017 / 0.0044 | 0.088 / 0.022 / 0.0025 | 0.10 / 0.022 / 0.0020 | 0.033 / 0.0088 / 0.0023 | 0.051 / 0.016 / 0.0037 |
+| UO-C | 0.11 / 0.019 / 0.0024 | 0.056 / 0.016 / 0.0026 | 0.078 / 0.028 / 0.0053 | 0.049 / 0.011 / 0.0021 | 0.061 / 0.013 / 0.0021 | 0.034 / 0.011 / 0.0024 | 0.048 / 0.016 / 0.0037 |
+| SO-D | 0.069 / 0.015 / 0.0024 | 0.031 / 0.0098 / 0.0025 | 0.056 / 0.020 / 0.0049 | 0.029 / 0.0081 / 0.0020 | 0.059 / 0.013 / 0.0020 | 0.044 / 0.013 / 0.0026 | 0.054 / 0.018 / 0.0039 |
+| SR-D | 0.040 / 0.0091 / 0.0024 | 0.027 / 0.0082 / 0.0024 | 0.041 / 0.018 / 0.0042 | 0.029 / 0.0073 / 0.0019 | 0.080 / 0.020 / 0.0021 | 0.035 / 0.011 / 0.0024 | 0.065 / 0.026 / 0.0041 |
+| UO-A | 1.2 / 0.24 / 0.035 | 0.36 / 0.16 / 0.010 | 1.7 / 0.60 / 0.60 | 1.1 / 0.35 / 0.019 | 0.43 / 0.16 / 0.0090 | 0.71 / 0.23 / 0.022 | 0.83 / 0.51 / 0.072 |
+| UO-B | 4.2 / 0.87 / 0.10 | 1.1 / 0.41 / 0.064 | 0.70 / 0.28 / 0.069 | 0.53 / 0.23 / 0.0091 | 1.9 / 0.47 / 0.11 | 0.48 / 0.15 / 0.0085 | 0.51 / 0.30 / 0.054 |
+| UO-C(a) | 0.55 / 0.14 / 0.015 | 0.46 / 0.27 / 0.011 | 1.6 / 0.12 / 0.024 | 0.30 / 0.067 / 0.0043 | 0.30 / 0.092 / 0.0053 | 2.1 / 0.073 / 0.0059 | 0.64 / 0.15 / 0.014 |
+| UO-C(y) | 0.71 / 0.17 / 0.0051 | 0.48 / 0.13 / 0.0079 | 0.98 / 0.097 / 0.0095 | 0.53 / 0.12 / 0.0058 | 0.53 / 0.19 / 0.016 | 0.63 / 0.068 / 0.0053 | 0.89 / 0.056 / 0.0067 |
+
+### 11.3 Analysis
+**(i) 4D-Var leaves an unobservable, attractor-normal error of fixed size.** The stable component of the L-BFGS
+analysis error is 1.1–1.2 in every group (Table 11.1), independent of the model and of the model error, whereas the
+unstable and neutral components grow with model error (perfect model 0.31 / 0.74, F2 3.3 / 4.4). The first guess, a
+model forecast, has a stable component of only 0.10–0.11: the analysis increases it tenfold while reducing the
+unstable and neutral components by factors of 6 (perfect model). This is consistent with observability: an error along
+the stable direction contracts by e^(−14.5 × 0.4) ≈ 3 × 10⁻³ before the first observation after t0 (t = 40), so the
+later observation terms of J barely constrain it, and only the background term and the t0 observation, whose noise is
+isotropic in (x, y, z), determine it. The share of the error in the stable direction (51 % with a perfect model, 5–28 %
+with model error) therefore reflects the size of the remaining observable error rather than a change in the
+imbalance. The mechanism (t0 observation noise and static B) is plausible but was not tested with a modified cost.
+
+**(ii) The imbalance is dynamically short-lived and does not alter the attractor reached.** The analysed trajectories
+relax to the estimation-model attractor in 14–24 steps (Tables 11.3–11.4): D_est falls from 0.82–0.93 to the sampling
+floor by t = 40 (to 0.040–0.047 with the bad emulators, the level of the true state itself). The stable component at
+t = 40 equals that of the true state integrated with the same model in every group (Table 11.2: e.g. 0.25 vs 0.27 with
+the bad OSSE emulators, 0.38 vs 0.37 with F2): what remains after the transient is model error, not the assimilation
+imbalance. The long-term attractor is that of the true state (D_true at t = 660 within 0.08). The initialization shock
+follows the same time scale: r_f = 0.09–0.13 at t0, 0.025–0.040 at t = 10 and at the floor by t = 40 (Table 11.6).
+Relaxation is slower with the bad emulators (23–24 vs 14–18 steps), as it is for the true state (11–17 vs 0–10 steps),
+because the bad emulators' attractors lie further from the data.
+
+**(iii) Meta learners.** SO-E reproduces the teacher on every diagnostic (stable component, relaxation time, shock and
+long-term attractor, to two digits), so a learner that converges like L-BFGS also inherits its imbalance. The learners
+with smaller stable components and weaker shocks (UO-C/D/E, SO-D, UR-D: |a_s| 0.2–0.8, t_relax 5–24, r_f(t0)
+0.03–0.11) have larger total errors (1.8–4.6 against 1.5–3.4 for the teacher): their apparent balance comes from
+stopping short of the 4D-Var minimum, as in §10. SR-D has both the smallest total error (0.8–1.2) and a small stable
+component (0.21–0.37), consistent with its training on the true state; §8 showed that this does not translate into
+forecast skill. The gradient-free A cells have small stable components (0.17–1.3) only because they hardly move from
+the first guess (|e| 3.4–5.3).
+
+**(iv) The emulator blow-ups are caused by unbalanced initial conditions outside the emulator's domain of validity.**
+UO-A, UO-B, UO-C(a) and UO-C(y) start 1.6–34 off the attractor with stable components of 2–36, shock the model (r_f
+0.3–4.2) and need 21–71 steps to relax (Tables 11.1, 11.3, 11.4, 11.6). The physical models bring almost all of these
+trajectories back to the attractor (≤ 2 % blown), as the dissipative L63 dynamics require; the emulators do not
+(24–49 % blown for UO-C(a)/(y) in every emulator group, 48 % for UO-A with the bad OSSE emulators). Table 11.5 makes
+the dependence explicit: pooled over all methods, an emulator trajectory never blows up when it starts within 5 of the
+attractor, in 0.8 % of cases from 5–10 and in 56 % beyond 10, against 0.4 % beyond 10 for the physical models. The
+emulators, trained on attractor trajectories, reproduce the contraction back to the attractor for moderate
+imbalances, including the ≈ 1 offset of every 4D-Var analysis, but not for states far outside their training
+distribution. This is the mechanism of the forecast blow-ups of the unstable learners reported in §8–9.
+
+**(v) Implications.** (1) For the M9 objective, inheriting the teacher's imbalance is the expected behaviour of a
+learner that solves the same problem: the imbalance belongs to the 4D-Var cost function (static B, unobserved stable
+direction), not to the optimizer. (2) For learned models, the relevant safety criterion is a bound on the distance of
+the analysis to the attractor (here ≈ 5), which convergent 4D-Var analyses satisfy by a wide margin and the unstable
+unsupervised learners violate. (3) In L63 a single stable direction decays monotonically within ≈ 0.2 TU, so the
+consequences of the imbalance are mild. In higher-dimensional systems (Lorenz-96, primitive-equation models) an
+unbalanced component of comparable relative size would project on many contracting and weakly damped oscillatory
+modes; the present results are therefore a lower bound on the importance of balance for learned optimizers and learned
+models in realistic settings. A balance-aware cost (a penalty on the stable-direction component, or a background
+covariance built from the local attractor geometry) is the natural test, not performed here.
+
+### 11.4 Limitations
+- The CLV decomposition is linear: reliable for the convergent methods (|e| ≲ 4), only indicative for the unstable
+  cells (|e| up to 43). Near-degenerate CLV bases (median condition number ≈ 5, with a tail) inflate the means of |a_u|
+  and |a_0|; medians are reported.
+- The unstable CLV uses a 500-step proxy history (median junction distance 0.022, max 2.3); its direction agrees with a
+  1.5-TU-past estimate to |cos| 0.985–0.995 (median).
+- The analysed trajectories are integrated without model error (strong-constraint integration of the weak-constraint
+  analyses; η not used). The relaxation threshold (D_est ≤ 0.1) and the blow-up criterion (|x| > 10³) are fixed
+  choices. The bins of Table 11.5 pool all methods, so the cases beyond 10 come almost entirely from the unstable cells.
+- The energy-rate anomaly dE is noisy and sign-indefinite for the convergent methods and is not interpreted.
+- The mechanism of (i) (t0 observation noise and static B) is inferred, not tested. One training seed; record
+  generations as in §10.
+
+### 11.5 Reproducibility
+`M9_OBS=_o40_fg python src/report_m9_phys_dyn.py run <osse|ose> <group> test` for the seven groups of §10 (osse spec,
+approx_good, approx_bad; ose spec_good, spec_bad, approx_good, approx_bad; command lists tmp/scripts/phys/dyn_*.txt, via
+src/scripts/sb_parallel.sh), then `M9_OBS=_o40_fg python src/report_m9_phys_dyn.py tables {all|strong|weak} test` →
+tmp/results/m9/m9_physdyn_frameworks_o40_fg{,_strong,_weak}.md. Jobs 92728–92735, all COMPLETED. The medians and the
+blow-up bins of Tables 11.1–11.6 were computed from the per-case CSVs.

@@ -246,3 +246,14 @@
 - 2026-12-05 findings.md §10 written (pilot request): physical consistency of the analysed IC by framework and
   good / bad configuration (methods, 6 tables, analysis, limitations, reproducibility); source
   m9_phys_frameworks_o40_fg.md.
+- 2026-12-06 DYNAMICAL physical-consistency diagnostics (pilot: items 1-3). New src/report_m9_phys_dyn.py (post-hoc,
+  analysed ICs re-integrated; reuses report_m9_phys.py clouds / groups): 1 CLV split of e = x0_a - x_t in the truth
+  dynamics (u = 1st BLV, forward QR over a 500-step proxy past [truth-cloud trajectory ending next to x_t(-105); backward
+  L63 integration blows up] + the stored 105-step history; f^ = flow direction; s = last FLV, backward QR over the
+  stored future), |a_s| at t = 0/10/20/40/160; 2 relaxation of M_est^t(x0_a): D_est / D_true at t = 0..660, t_relax
+  (D_est <= 0.1), max D in window, blow-up; 3 initialization shock: rel. tendency anomaly and energy-rate anomaly vs
+  the nearest est.-attractor point at t = 0/10/40/160. Checks: Lyapunov spectra (0.87, 0.01, -14.8) F1, (0.96, 0.006,
+  -15.9) F2, (0.85, 0.009, -14.5) L1; BLV plane normal vs cloud normal cos 0.9999995; u vs 1.5-TU past cos 0.985-0.995;
+  s converged; basis cond median ~5. Jobs 92728-92735 COMPLETED -> tmp/results/m9/m9_physdyn_frameworks_o40_fg{,_strong,
+  _weak}.md, per-case CSVs tmp/results/m9/phys_dyn/. Lists tmp/scripts/phys/dyn_*.txt. No findings written.
+- 2026-12-07 findings.md §11 written (pilot request): dynamical consistency of the analysed IC (CLV split, relaxation, initialization shock; 6 tables, analysis, limitations); medians from tmp/results/m9/phys_dyn/*_cases.csv; blow-up vs initial-distance bins added (Table 11.5); dE reported as uninformative.
