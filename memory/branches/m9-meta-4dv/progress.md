@@ -257,3 +257,36 @@
   s converged; basis cond median ~5. Jobs 92728-92735 COMPLETED -> tmp/results/m9/m9_physdyn_frameworks_o40_fg{,_strong,
   _weak}.md, per-case CSVs tmp/results/m9/phys_dyn/. Lists tmp/scripts/phys/dyn_*.txt. No findings written.
 - 2026-12-07 findings.md §11 written (pilot request): dynamical consistency of the analysed IC (CLV split, relaxation, initialization shock; 6 tables, analysis, limitations); medians from tmp/results/m9/phys_dyn/*_cases.csv; blow-up vs initial-distance bins added (Table 11.5); dE reported as uninformative.
+- 2026-12-07 GRID v4 blueprint written (pilot Q&A: axis switch, SI = teacher iterates, Table 2 criteria forecast RMSE +
+  computational cost, reuse SR/UR only if same structure -> verified same unroll recipe). memory/branches/m9-meta-4dv/
+  blueprint_v4.md. No code changed yet; next: unroll.use_k, SI loss, 6 new cells, smoke.
+- 2026-12-07 blueprint_v4: Table 2 gains physical-consistency metric columns (pilot); selection still forecast RMSE + cost.
+- 2026-12-07 blueprint_v4: one physical-consistency metric in both tables = D_est(t0) (pilot: no table blow-up).
+- 2026-12-07 blueprint_v4: one update metric per table, one row per architecture in Table 2; pilot GO for code + smoke.
+- 2026-12-07 step 1 confirmed (pilot): rollout arch/update/training as in blueprint; SI loss = sum_k |Δ_k − Δ_T^k|²/|Δ_T^k|² (update only, free rollout). Code: networks.py use_k, meta_a.py teacher_iter + teacher_updates, run_meta_b.py, meta_b.yaml unroll.use_k/pairs_cache, m9_grid.py v4 cells (explicit only). Not run yet.
+- 2026-12-07 step 2 confirmed (pilot): Table 2 rows rollout / delta supervised (SO-A..E, new row) / delta hybrid (7 UO, PROVISIONAL: UO works badly, further test to define) / local gradient estimation (SLG-G, SLG-L with L-BFGS, new campaign).
+- 2026-12-07 naming (pilot): input suffixes -x/-xk/-xkg/-xkgo (+ -xko/-xkgm/-xkgs/-xkgy), SO -> Delta-S, UO -> Delta-H, SLG -> LG-S; old keys kept for files, display via m9_grid.V4_LABEL; new v4 cells keyed SR-x, UR-x, SI-x, SI-xk, SI-xkg, SI-xkgo.
+- 2026-12-07 (pilot): LG-S row = SLG-L only (learned 3x3 interval TL operators); UO-C(a) / UO-C(y) (-xkgs / -xkgy) removed from v4. Run counts: C = 22 runs, D = (12 + 5 + 5 + 1 + teacher) x 22 = 528.
+- 2026-12-07 (pilot): Delta-S / Delta-H tested at -xkgo only (SO-D, UO-D) in Table 2. Delta-H issue (pilot): its loss
+  evaluates the previous meta step at step k+1; in grid v2 it works badly unless given L-BFGS memory -> a solution is
+  needed (open; separate Delta-H test). Decisions: (1) build a NEW validation split for the Table-2 selection;
+  (2) do the train-case evaluation.
+- 2026-12-07 sel split built (job 92956): tmp/data{,_tF1,_tF2}_o40_fg/l63v2_sel_seed42{,_bg_<fg>}.nc (src/m9_sel_data.py, SPLITS += sel). Grid: Delta-S/H = -xkgo only (SO-D, UO-D), V4_REUSE. Lists: m9_lists.py v4tasks / v4smoke (train eval 200 cases). Watchdog v4 tmp/scripts/campaign/m9_campaign_v4.py (ROOT fix parents[3], stuck detection, 12 jobs) + launcher m9_campaign_v4.sh. meta_a.py run_meta_a accidentally cut by an edit, restored from HEAD. Smoke jobs 92957-92960 (214/210/215/206), 32 lines, group smoke_v4.
+- 2026-12-07 v4 smoke DONE (92957-92960, all COMPLETED): 78/78 logs + records, no Traceback; SI teacher updates weak train (40,20,15) 783 active; -x cells, SLG-L train+infer, reused checkpoints on sel/train, teacher on sel/train OK. Campaign NOT launched (awaiting pilot go): sbatch --nodelist=sl-mee-br-216 tmp/scripts/campaign/m9_campaign_v4.sh $PWD
+- 2026-12-07 Delta-H v4 (pilot): new cell DH-xkgo = UO-D with inner chain delta.K = 10, perf loss only (w_align 0,
+  lambda_reg 0; teacher only in the l_perf denominator and l0 init); replaces UO-D in Table 2 (UO-D not reused).
+  Campaign order slowest first (DH, SLG-L, SI-xkgo, SI-xkg, rest; m9_grid.V4_SLOW_FIRST, global sort).
+  Smoke DH jobs 92975 (214) / 92976 (211); campaign watchdog job 92977 (216, afterok smoke):
+  tmp/scripts/campaign/m9_campaign_v4.sh -> 352 tasks, 12 jobs x 4, state tmp/logs/m9/campaign_v4/.
+- 2026-12-07 14:02 CAMPAIGN v4 RUNNING: DH smoke rerun OK (92978/92979, no train.n_train=40: pairs-cache index issue as in v3 smoke); watchdog 92980 (216), 12 jobs x 4 tasks, 352 tasks; state tmp/logs/m9/campaign_v4/.
+- 2026-12-07 report script src/report_m9_v4.py (Tables 1 / 2 per 13 settings, sel-based rollout selection + appendix;
+  test / train). Check run (jobs 93498 / 93499) OK structurally; it revealed SI collapse: per-step relative loss
+  -> best val = do-nothing value (16.2 ~ #active steps), learners do not move (IC = first guess).
+- 2026-12-07 SI loss -> per-case trajectory normalisation sum_k |Δ_k − Δ_T^k|² / sum_k |Δ_T^k|² (pilot "yes, run them").
+  Re-run of the 88 SI tasks: watchdog job 93500 (216), tmp/scripts/campaign/m9_campaign_v4_si.sh, --max-jobs 11,
+  state tmp/logs/m9/campaign_v4_si/; per-step SI outputs archived to tmp/archive/m9_v4_si_perstep/.
+- 2026-12-07 report_m9_v4.py marks unfinished tasks 'running' (watchdog states); tables page published https://claude.ai/artifact/RQVkDBAQiZc1azyPTeu5Mo (builder tmp/scripts/v4/tables_html.py + tables_tpl.html).
+- 2026-12-07 tables page deleted (pilot request); tables stay in tmp/results/m9/m9_v4_tables_{test,train}_o40_fg.md (local HTML copy /homes/j25lee/.claude/jobs/1c5406d1/tmp/m9_v4_tables.html).
+- 2026-12-08 00:43 CAMPAIGN v4 DONE (352/352) + SI re-run DONE (88/88, 23:39), no failed task. Final tables regenerated (jobs 93603/93604): tmp/results/m9/m9_v4_tables_{test,train}_o40_fg.md, no running cell. SI moves now (per-case loss). Table-2 rollout row on sel: UR in 12/13 settings, SI-xkg in OSE F1 strong. No findings written.
+- 2026-12-08 SI diagnosis (pilot question; tmp/scripts/v4/si_fit.py): train ~ test (no generalisation gap); best val loss median 0.988 (SI-x/-xk), 0.958 (-xkg), 0.921 (-xkgo), some > 1 -> underfit. Causes: L-BFGS step depends on its memory (absent from rollout input; cf. SO-E with memory matched the teacher), free-running targets drift from the learner's path; bound binds only for E1-weak first steps (73 %); teacher > 20 iterations in 25-94 % of cases. Suggested (not run): SI-xkgm (own L-BFGS memory input), iterate matching / teacher restarts.
+- 2026-12-08 findings.md §12 written (pilot request): grid v4 summary, methods, Tables 12.1-12.6 (generated from the v4 tables by tmp/scripts/v4/findings_tables.py; SI fit si_fit.py; LG stop lg_check.py), analysis, limitations, reproducibility.

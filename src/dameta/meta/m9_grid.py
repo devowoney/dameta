@@ -144,8 +144,56 @@ if GRID_V2:
            for c in "ABCD"},
     })
 
+# ---- GRID v4 (pilot 2026-12-07; memory/branches/m9-meta-4dv/blueprint_v4.md) -----------------------------------
+# Table 1 = ROLLOUT only (unroll, K = 20, shared 2 x 64 SiLU MLP), rows = input, column groups = training strategy:
+#   SR  min |x0^K - x0_true|^2 / std^2 (existing records)
+#   SI  NEW: sum_k |Delta_k - Delta_T^k|^2 / |Delta_T^k|^2 (free-running rollout vs the teacher's updates)
+#   UR  min raw J(x^K) (existing records)
+# Input suffix (pilot 2026-12-07): -x (x) | -xk (x, k) | -xkg (x, k, grad J) | -xkgo (x, k, grad J, obs) | -xko (x, k,
+# obs) | -xkgm (+ 10 own L-BFGS (s, y) pairs). (UO-C(a) / UO-C(y) removed from v4, pilot 2026-12-07.)
+# Delta modules: SO -> Delta-S (supervised), UO -> Delta-H (hybrid). Keys of cells that already have records /
+# checkpoints stay unchanged (file names); V4_LABEL = display name of the v4 tables. New v4 cells use the new names.
+# Table 2 = architecture, best variant of each on validation (forecast RMSE, cost).
+V4_INPUTS = {"x": "(x)", "xk": "(x, k)", "xkg": "(x, k, ∇J)", "xkgo": "(x, k, ∇J, yᵒᵇˢ)"}
+V4_STRATEGIES = {"SR": "reconstruction error ‖x̂₀ᴷ − x₀ᵗʳᵘᵉ‖²", "SI": "teacher imitation Σₖ ‖Δₖ − Δₖ_T‖² / ‖Δₖ_T‖²",
+                 "UR": "minimise J(xᴷ)"}
+_OLD_SUFFIX = {"A": "xk", "B": "xko", "C": "xkg", "D": "xkgo", "E": "xkgm"}
+_OLD_ROW = {"SR": "SR", "UR": "UR", "SO": "Delta-S", "UO": "Delta-H"}
+V4_NEW_CELLS = ["SR-x", "UR-x", "SI-x", "SI-xk", "SI-xkg", "SI-xkgo", "DH-xkgo"]
+V4_LABEL = {f"{r}-{c}": f"{_OLD_ROW[r]}-{x}" for r in _OLD_ROW for c, x in _OLD_SUFFIX.items()}
+V4_LABEL.update({"SLG-L": "LG-S-local", **{c: c for c in V4_NEW_CELLS}, "DH-xkgo": "Delta-H-xkgo"})
+_NEW_TO_OLD = {x: c for c, x in _OLD_SUFFIX.items()}
+# Table 1: (strategy, input suffix) -> internal cell key
+V4_T1 = {(r, x): (f"{r}-{x}" if r == "SI" or x == "x" else f"{r}-{_NEW_TO_OLD[x]}")
+         for r in V4_STRATEGIES for x in V4_INPUTS}
+# pilot 2026-12-07: Delta-S and Delta-H tested at -xkgo only
+V4_ARCH = {"rollout": list(V4_T1.values()),
+           "delta supervised (Delta-S)": ["SO-D"],
+           "delta hybrid (Delta-H)": ["DH-xkgo"],          # pilot 2026-12-07: T = 10, perf loss only (not UO-D)
+           # pilot 2026-12-07: only the learned 3 x 3 interval tangent-linear operators A_theta(x_ti) (SLG-L)
+           "local gradient estimation (LG-S)": ["SLG-L"]}
+# candidates with existing checkpoints (same structure, reused; pilot): frozen inference on sel + train only
+V4_REUSE = [c for c in V4_T1.values() if c not in V4_NEW_CELLS] + ["SO-D"]
+V4_SLOW_FIRST = ["DH-xkgo", "SLG-L", "SI-xkgo", "SI-xkg"]     # campaign order (pilot: slowest first), then the rest
+if GRID_V2:
+    _NOK = " unroll.use_k=false"
+    CELLS.update({
+        "SR-x": ("unroll", _roll("state", "A") + _NOK, "0 model calls", "v4: SR, input (x)"),
+        "UR-x": ("unroll", _roll("raw", "A") + _NOK, "0 model calls", "v4: UR, input (x)"),
+        "SI-x": ("unroll", _roll("teacher_iter", "A") + _NOK, "0 model calls", "v4: SI (teacher updates), input (x)"),
+        "SI-xk": ("unroll", _roll("teacher_iter", "A"), "0 model calls", "v4: SI, input (x, k)"),
+        "SI-xkg": ("unroll", _roll("teacher_iter", "C"), f"{K_ROLL} grad", "v4: SI, input (x, k, grad J)"),
+        "SI-xkgo": ("unroll", _roll("teacher_iter", "D"), f"{K_ROLL} grad", "v4: SI, input (x, k, grad J, obs)"),
+        # Delta-H v4 (pilot 2026-12-07): UO-D with inner chain T = 10 and the PERF loss only (no align, no reg): the
+        # gradient of the later iterate g^{k+1} goes through the stored graph of the move Delta^k(theta) (delta chain
+        # rule) so that the move made at step k lowers J. Teacher only in the l_perf denominator and the l0 init.
+        "DH-xkgo": ("delta", _DF64.replace("delta.w_align=0.1", "delta.w_align=0")
+                    + " delta.obs_input=true delta.K=10 delta.lambda_reg=0", "1 grad / iter",
+                    "v4: Delta-H, T = 10, perf loss only"),
+    })
+
 # cells of the active columns (first table, 16 cells); column E cells stay defined for the further step
-ACTIVE_CELLS = [c for c in CELLS if c.split("-")[1] in COLUMNS]
+ACTIVE_CELLS = [c for c in CELLS if c.split("-")[1] in COLUMNS]   # v4 cells: no single-letter column, explicit only
 DEFERRED_CELLS = [c for c in CELLS if c.split("-")[1] in DEFERRED_COLUMNS]
 
 # ---- LG table: gradient source x step rule ---------------------------------------------------------------------
@@ -194,4 +242,6 @@ def cell_overrides(cell: str, model: str, seed: int, pairs_cache: str) -> str:
     ov = f"{ov} {SEED_KEY[variant]}={seed}"
     if variant in ("delta_exact", "delta", "student_free"):          # teacher pairs shared across cells and seeds
         ov += f" {variant}.pairs_cache={pairs_cache}"
+    if variant == "unroll" and "teacher_iter" in ov:                # M9 SI: teacher updates from the same cache
+        ov += f" unroll.pairs_cache={pairs_cache}"
     return ov

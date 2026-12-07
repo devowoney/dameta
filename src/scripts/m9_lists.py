@@ -263,6 +263,65 @@ def campaign_tasks(scope, cells=ACTIVE_CELLS, seed=0):
     return out
 
 
+# ---- GRID v4 (pilot 2026-12-07, memory/branches/m9-meta-4dv/blueprint_v4.md) ----------------------------------------
+V4_NTRAIN = 200            # train-case evaluation (pilot: "do train case evaluation"; >= 50 cases), first 200 train cases
+V4_SEL = "sel"             # NEW model-selection split (src/m9_sel_data.py), Table-2 choice only
+
+
+def v4_tasks(scope, seed=0, smoke=""):
+    """Watchdog tasks of grid v4, one per (learner, problem):
+      new rollout cells (V4_NEW_CELLS) and LG-S-local (SLG-L, strong-Wolfe L-BFGS): train -> test && sel && train
+      reused candidates (V4_REUSE: SR/UR -xk/-xkg/-xkgo, Delta-S-xkgo = SO-D, Delta-H-xkgo = UO-D): frozen checkpoint
+        -> sel && train
+      L-BFGS teacher (reference, J*): sel && train
+    smoke: extra overrides (tiny budgets) appended to every training command."""
+    from dameta.meta.m9_grid import V4_NEW_CELLS, V4_REUSE
+    out = []
+    for p in SCOPES[scope]:
+        truth, model, con, pat = p
+        root, rdir = f"{grp(truth)}_{model}_{con}_{pat}", f"tmp/results/m9/{grp(truth)}"
+        # teacher
+        cmds, outs, logs = [], [], []
+        for split, n in ((V4_SEL, ""), ("train", f" n_cases={V4_NTRAIN}")):
+            name = f"ref_{'_'.join(p)}{OBS}_lbfgs_wolfe_{split}"
+            cmds.append(f"python src/run_4dvar_v2.py {common(*p)} method=lbfgs_wolfe lr=1 split={split}{n} "
+                        f"out_dir={rdir}/ref/{model} hydra.run.dir=tmp/hydra/m9/{name} > tmp/logs/m9/{name}.log 2>&1")
+            outs.append(f"{rdir}/ref/{model}/bice_{con}_{pat}_lbfgs_wolfe_lr1_{split}.nc")
+            logs.append(f"tmp/logs/m9/{name}.log")
+        out.append({"id": f"{root}_ref_v4", "cmd": " && ".join(cmds), "outputs": outs, "logs": logs})
+        # learners
+        learners = [(c, f"{cell_overrides(c, model, seed, pairs_prefix(*p))}", f"_{c}_s{seed}", True)
+                    for c in V4_NEW_CELLS]
+        learners.append(("SLG-L", f"{lg_overrides('SLG-L', model, seed)} method=lbfgs_wolfe lr=1",
+                         f"_SLG-L_s{seed}_lbfgs_wolfe", True))
+        learners += [(c, cell_overrides(c, model, seed, pairs_prefix(*p)), f"_{c}_s{seed}", False) for c in V4_REUSE]
+        for cell, ov, tag, train in learners:
+            base = f"python src/run_meta_b.py --config-name m9 {common(*p)} {ov} result_group={grp(truth)}"
+            ck = f" checkpoint={ckpt(truth, model, con, tag)}"
+            rec = f"{rdir}/{model}_{con}_{pat}{tag}"
+            cmds = [run(base + smoke, tag, root)] if train else []
+            splits = (["test"] if train else []) + [V4_SEL, "train"]
+            cmds += [run(f"{base}{' n_cases=' + str(V4_NTRAIN) if s == 'train' else ''}", tag, root, ck, split=s)
+                     for s in (V4_SEL, "train")]
+            out.append({"id": f"{root}{tag}_v4", "cmd": " && ".join(cmds),
+                        "outputs": [f"{rec}_{s}.nc" for s in splits],
+                        "logs": [f"tmp/logs/m9/{root}{tag}_{s}.log" for s in splits]})
+    return out
+
+
+def v4_rank(t, seed=0):
+    """Campaign order (pilot 2026-12-07): slowest learners first; stable sort keeps the problem order within a rank."""
+    from dameta.meta.m9_grid import V4_SLOW_FIRST
+    for i, c in enumerate(V4_SLOW_FIRST):
+        if f"_{c}_s{seed}" in t["id"]:
+            return i
+    return len(V4_SLOW_FIRST)
+
+
+V4_SMOKE = (" unroll.epochs=1 learned_grad.epochs=1 learned_grad.samples_per_case=4 train.n_train=40 n_cases=20"
+            " delta.n_epochs=1 delta.episode_iters=3 delta.select_n_val=20")
+
+
 def write(lines, name, n_jobs):
     LISTS.mkdir(parents=True, exist_ok=True)
     n_jobs = max(1, min(n_jobs, len(lines)))
@@ -275,6 +334,26 @@ if __name__ == "__main__":
     stage, scope = sys.argv[1], sys.argv[2]
     n_jobs = int(sys.argv[3]) if len(sys.argv) > 3 else 12
     sel = sys.argv[4].split(",") if len(sys.argv) > 4 else None    # cells selected after inference (seeds, transfer)
+    if stage in ("v4tasks", "v4smoke"):                             # grid v4 (pilot 2026-12-07)
+        if stage == "v4tasks":
+            tasks = sorted([t for sc in scope.split(",") for t in v4_tasks(sc)], key=v4_rank)   # slowest first
+            f = LISTS / f"m9_v4_tasks_{scope.replace(',', '_')}{OBS}.json"
+            LISTS.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(tasks, indent=1))
+            print(f"{len(tasks)} tasks -> {f.relative_to(ROOT)}")
+        else:   # smoke: E1 | F1-truth strong + weak, tiny budgets, group smoke_v4 (records / learners kept apart)
+            tasks = [t for t in v4_tasks("osse", smoke=V4_SMOKE) if "_e1_" in t["id"] and t["id"].startswith("F1")]
+            g = grp("F1")
+            lines = []
+            for t in tasks:   # records / logs / hydra dirs apart; checkpoints redirected only for learners trained here
+                c = (t["cmd"].replace(f"result_group={g}", "result_group=smoke_v4")
+                     .replace(f"tmp/results/m9/{g}/", "tmp/results/m9/smoke_v4/")
+                     .replace("tmp/logs/m9/", "tmp/logs/m9/smoke_v4/").replace("tmp/hydra/m9/", "tmp/hydra/m9/smoke_v4/"))
+                if any(o.endswith("_test.nc") for o in t["outputs"]):
+                    c = c.replace(f"tmp/meta/m9/{g}/", "tmp/meta/m9/smoke_v4/")
+                lines.append(c)
+            write(lines, "m9_v4smoke", n_jobs)
+        sys.exit(0)
     if stage == "tasks":                                            # watchdog task file (scope may be osse,ose)
         tasks = [t for sc in scope.split(",") for t in campaign_tasks(sc, sel or ACTIVE_CELLS)]
         f = LISTS / f"m9_tasks_{scope.replace(',', '_')}{OBS}.json"

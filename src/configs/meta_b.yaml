@@ -162,6 +162,8 @@ unroll:                       # learned optimization (M5 cells 5 = use_grad true
   base: none                  # none | lbfgs (ICE cell 3: move = L-BFGS direction of its own moves + learned correction)
   safeguard: none             # none | backtrack (base lbfgs: reject + halve a move whose J did not decrease; no extra run)
   w_obs: 1.0                  # loss state_obs (M9 SR, 2026-12-04): weight of the observation-misfit term
+  use_k: true                 # false: no emb(k) input (M9 grid v4 input (x))
+  pairs_cache: null           # loss teacher_iter (M9 SI): shared teacher delta-pairs cache prefix
 
 learned_grad:                 # M5 cell 8: adjoint-free learned gradient (grad J_o from one forward run)
   surrogate_emulator: rho275  # supervision = this emulator's autodiff (grad J_o, or one-interval Jacobians)

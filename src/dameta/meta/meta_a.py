@@ -44,6 +44,19 @@ selection only, never test). With use_grad False and no observation input the tr
 
 loss="raw" (M9 grid v2, pilot 2026-12-02: "UR should just minimise J itself"): mean_cases J(x^K), no J(x^0)
 normalisation (the best epoch is selected on the same raw mean over val cases).
+
+loss="teacher_iter" (M9 grid v4 row SI, pilot 2026-12-07: "sum of every mismatch of the update with regard to the
+teacher step"): SUPERVISED imitation of the teacher's UPDATE SEQUENCE by the FREE-RUNNING rollout,
+    mean_cases [ sum_{k active} |Delta_k - Delta_T^k|^2 / sum_{k active} |Delta_T^k|^2 ]   (full control; weak: eta)
+(per-case trajectory normalisation, pilot 2026-12-07: no move = 1; the first, per-step version
+ sum_k |Delta_k - Delta_T^k|^2 / |Delta_T^k|^2 collapsed to Delta = 0 because of the tiny late teacher steps)
+Delta_k = x^k - x^{k+1}, the rollout's own move from its own iterate (not teacher-forced, unlike SO);
+Delta_T^k = x_T^k - x_T^{k+1}, the k-th update of the strong-Wolfe L-BFGS teacher on the same case (shared
+delta-pairs cache, teacher_updates); sum over the teacher's active iterations k < K (none after its stop). No gradient
+mismatch: the module outputs only the update (pilot). Best epoch on the same loss over val cases; no teacher at
+inference.
+
+use_k=False (M9 grid v4 input "(x)"): the network gets no emb(k) input; everything else unchanged.
 """
 
 import copy
@@ -78,6 +91,7 @@ class UnrollConfig:
     base: str = "none"               # none | lbfgs (ICE cell 3: move = L-BFGS direction of own moves + correction)
     safeguard: str = "none"          # none | backtrack (base lbfgs: reject + halve a move whose J did not decrease)
     w_obs: float = 1.0               # loss state_obs: weight of the observation-misfit term
+    use_k: bool = True               # False: no emb(k) input (M9 grid v4 input "(x)")
 
 
 def standardize_grad(g: torch.Tensor, d: int) -> torch.Tensor:
@@ -190,6 +204,20 @@ class LearnedOptimization:
     # ---- training --------------------------------------------------------------------------------------------
     def loss(self, cost: FourDVarCost, x0: torch.Tensor, x_true: Optional[torch.Tensor] = None) -> torch.Tensor:
         kind = getattr(self.cfg, "loss", "final")
+        if kind == "teacher_iter":                               # M9 SI: x_true = teacher updates [n, K, d] (NaN: inactive)
+            assert x_true is not None and x_true.dim() == 3, "loss teacher_iter: teacher updates [n, K, d] required"
+            r = self.unroll(cost, x0, train=True)
+            xm = torch.stack([x0] + r["x_graph"], 1)             # [n, K + 1, d], iterates m = 0..K
+            dk = xm[:, :-1] - xm[:, 1:]                          # rollout's own updates Delta_k (x^{k+1} = x^k - Delta_k)
+            act = torch.isfinite(x_true).all(2)                  # [n, K] teacher active at iteration k
+            dt = torch.nan_to_num(x_true)
+            # per-CASE normalisation over the teacher trajectory (pilot 2026-12-07, replaces the per-step one, which
+            # collapsed to Delta = 0: tiny late teacher steps made any move a huge relative error)
+            z = torch.zeros(dk.shape[:2], dtype=dk.dtype)
+            num = torch.where(act, (dk - dt).pow(2).sum(2), z).sum(1)
+            den = torch.where(act, dt.pow(2).sum(2), z).sum(1)
+            ok = den > 0
+            return (num[ok] / den[ok]).mean()
         if kind in ("state", "state_sum", "state_obs"):          # M9 supervised rollout: truth reconstruction error
             assert x_true is not None, "loss state: the truth x0_true of the cases is required"
             r = self.unroll(cost, x0, train=True)
@@ -257,7 +285,7 @@ class LearnedOptimization:
     def state_dict(self) -> dict:
         n = self.net
         return {"net": n.state_dict(), "cfg": asdict(self.cfg), "ctrl_mean": self.ctrl_mean, "ctrl_std": self.ctrl_std,
-                "net_kwargs": dict(d=n.d, use_grad=n.use_grad, d_obs=n.d_obs, hidden=n.head.in_features,
+                "net_kwargs": dict(d=n.d, use_grad=n.use_grad, d_obs=n.d_obs, hidden=n.head.in_features, use_k=n.use_k,
                                    n_layers=sum(isinstance(l, torch.nn.Linear) for l in n.body),
                                    emb_dim=n.emb.net[2].out_features, output_scale=n.output_scale,
                                    log_k=n.emb.log_input)}
@@ -273,8 +301,19 @@ class LearnedOptimization:
 def build_unroll(d: int, cfg: UnrollConfig, ctrl_mean, ctrl_std, n_obs: int = 11, **net_kwargs) -> LearnedOptimization:
     torch.manual_seed(cfg.seed)
     d_obs = 2 * n_obs * 3 if cfg.obs_input else 0
-    net = FreeUpdateNet(d, use_grad=cfg.use_grad, d_obs=d_obs, **net_kwargs).to(ctrl_mean.dtype)
+    net = FreeUpdateNet(d, use_grad=cfg.use_grad, d_obs=d_obs, use_k=getattr(cfg, "use_k", True),
+                        **net_kwargs).to(ctrl_mean.dtype)
     return LearnedOptimization(net, cfg, ctrl_mean, ctrl_std)
+
+
+def teacher_updates(pairs: dict, n: int, d: int, K: int, dtype=torch.float64) -> torch.Tensor:
+    """Teacher updates Delta_T^k = x_T^k - x_T^{k+1} [n, K, d] from delta pairs (collect_delta_pairs: k, case,
+    target = x^{k+1} - x^k) of n cases; NaN where the teacher was not active (stopped) or k >= K (loss teacher_iter)."""
+    D = torch.full((n, K, d), float("nan"), dtype=dtype)
+    case, k = pairs["case"].long(), pairs["k"].long()
+    keep = (k < K) & (case < n) & torch.isfinite(pairs["target"]).all(1)
+    D[case[keep], k[keep]] = -pairs["target"][keep].to(dtype)
+    return D
 
 
 @torch.no_grad()

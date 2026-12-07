@@ -238,11 +238,23 @@ def train_learner(cfg: DictConfig, step, d: int, ctrl_mean, ctrl_std):
         pack = lambda xb: torch.cat([xb, torch.zeros(xb.shape[0], 3 * (n_obs - 1))], 1) if weak else xb  # noqa: E731
         va = problem(cfg, "val", uk["n_val"])
         sup = ucfg.loss in ("state", "state_sum", "state_obs")   # M9 supervised rollout: truth x0 of train / val cases
+        xt_tr, xt_va = (ptr.x_true[:, 0], va.x_true[:, 0]) if sup else (None, None)
+        if ucfg.loss == "teacher_iter":                          # M9 SI: teacher iterates from the shared pairs cache
+            from dameta.meta.meta_a import teacher_updates
+            cache = uk.get("pairs_cache")
+            ptp = collect_delta_pairs(make_tr(), xb_tr, cfg.method, float(cfg.lr), int(cfg.max_iter), float(cfg.tol),
+                                      cache=f"{cache}_train.pt" if cache else None)
+            pvp = collect_delta_pairs(va.cost(), va.x0_b, cfg.method, float(cfg.lr), int(cfg.max_iter),
+                                      float(cfg.tol), cache=f"{cache}_val.pt" if cache else None)
+            xt_tr = teacher_updates(ptp, len(xb_tr), d, ucfg.K, ctrl_mean.dtype)
+            xt_va = teacher_updates(pvp, len(va.x0_b), d, ucfg.K, ctrl_mean.dtype)
+            log.info("teacher updates: train %s (%d active), val %s", tuple(xt_tr.shape),
+                     int(torch.isfinite(xt_tr).all(2).sum()), tuple(xt_va.shape))
         hist = learner.fit(lambda idx: make_tr(idx), pack(xb_tr), va.cost(),
                            pack(va.x0_b),
                            log=lambda h: log.info("epoch %s", {k: round(v, 5) if isinstance(v, float) else v
                                                                for k, v in h.items()}),
-                           xt_train=ptr.x_true[:, 0] if sup else None, xt_val=va.x_true[:, 0] if sup else None)
+                           xt_train=xt_tr, xt_val=xt_va)
         info = {"train_history": hist, "train_grad_evals": (len(xb_tr) * ucfg.K * ucfg.epochs) if ucfg.use_grad else 0}
     elif cfg.variant == "student_free":
         # M9 supervised student optimizer WITHOUT gradient input: free update regressing the teacher update Delta

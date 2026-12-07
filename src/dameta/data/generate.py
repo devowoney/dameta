@@ -32,7 +32,9 @@ import xarray as xr
 from .. import __version__
 from ..dynamics import L63Model, L63Params
 
-SPLITS = ("train", "val", "test", "test_ood")  # fixed order: defines which spawned stream each split gets
+SPLITS = ("train", "val", "test", "test_ood", "sel")  # fixed order: defines which spawned stream each split gets
+# "sel" (M9 grid v4, pilot 2026-12-07): model-selection split, appended LAST so that SeedSequence.spawn keeps the
+# streams of the first four splits unchanged (children are indexed); in-distribution region like val / test.
 
 
 @dataclass(frozen=True)
