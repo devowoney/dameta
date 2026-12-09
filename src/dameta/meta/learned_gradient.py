@@ -118,38 +118,41 @@ def adjoint_recursion(a: torch.Tensor, r: torch.Tensor, weak: bool) -> torch.Ten
 
 
 class AdjointNet(nn.Module):
-    """A_theta(state) = I + MLP(state_std): learned 3 x 3 tangent-linear operator over one observation interval."""
+    """A_theta(state) = I + MLP(state_std): learned nx x nx tangent-linear operator over one observation interval
+    (nx = 3 for L63, 6 for the M10 coupled L63)."""
 
-    def __init__(self, hidden: int = 128, n_layers: int = 3):
+    def __init__(self, hidden: int = 128, n_layers: int = 3, nx: int = 3):
         super().__init__()
-        layers, width = [], 3
+        self.nx = nx
+        layers, width = [], nx
         for _ in range(n_layers):
             layers += [nn.Linear(width, hidden), nn.SiLU()]
             width = hidden
         self.body = nn.Sequential(*layers)
-        self.head = nn.Linear(width, 9)
+        self.head = nn.Linear(width, nx * nx)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
 
     def forward(self, s_std: torch.Tensor) -> torch.Tensor:
-        return torch.eye(3, dtype=s_std.dtype) + self.head(self.body(s_std)).unflatten(-1, (3, 3))
+        return torch.eye(self.nx, dtype=s_std.dtype) + self.head(self.body(s_std)).unflatten(-1, (self.nx, self.nx))
 
 
 # ---- training data --------------------------------------------------------------------------------------------------
 def _case_cost(cost: FourDVarCost, idx) -> FourDVarCost:
-    return FourDVarCost(cost.step, cost.y[idx], cost.mask, cost.x0_b[idx], cost.cfg, weak=cost.weak,
+    return type(cost)(cost.step, cost.y[idx], cost.mask, cost.x0_b[idx], cost.cfg, weak=cost.weak,
                         b_inv=None if cost.b_inv is None else cost.b_inv[idx])
 
 
 def interval_jacobians(step, states: torch.Tensor, n_steps: int) -> torch.Tensor:
-    """d M^(n_steps)(s) / d s for states [N, m, 3] -> [N, m, 3, 3] (autodiff of `step`; the EMULATOR in training)."""
+    """d M^(n_steps)(s) / d s for states [N, m, nx] -> [N, m, nx, nx] (autodiff of `step`; the EMULATOR in training)."""
     def interval(x):
         for _ in range(n_steps):
             x = step(x)
         return x
     jac = torch.func.vmap(torch.func.jacrev(interval))
-    flat = states.reshape(-1, 3)
-    return torch.cat([jac(flat[b:b + 8192]) for b in range(0, len(flat), 8192)]).reshape(*states.shape, 3)
+    nx = states.shape[-1]
+    flat = states.reshape(-1, nx)
+    return torch.cat([jac(flat[b:b + 8192]) for b in range(0, len(flat), 8192)]).reshape(*states.shape, nx)
 
 
 def _pairs_at(cost_f, cost_emu, x, k, idx, chunk=4096, with_jac=False) -> dict:
@@ -195,17 +198,17 @@ def collect_sampled_pairs(cost_f: FourDVarCost, cost_emu: FourDVarCost, x0_b: to
                           cfg: LGConfig, max_iter: int = 1000, tol: float = 1e-6, chunk: int = 4096) -> dict:
     """'sampled' data: decorrelated controls around the first guess (B-shaped perturbations) + thinned trajectory."""
     gen = torch.Generator().manual_seed(cfg.seed + 1234)
-    n = x0_b.shape[0]
-    b = torch.linalg.inv(cost_f.b_inv) if cost_f.b_inv is not None else torch.eye(3).expand(n, 3, 3) * cost_f.cfg.sigma_b ** 2
+    n, nx = x0_b.shape
+    b = torch.linalg.inv(cost_f.b_inv) if cost_f.b_inv is not None else torch.eye(nx).expand(n, nx, nx) * cost_f.cfg.sigma_b ** 2
     chol = torch.linalg.cholesky(b)
     m = cfg.samples_per_case
     idx = torch.arange(n).repeat_interleave(m)
     scales = torch.tensor(cfg.perturb_scales, dtype=x0_b.dtype)
     s = scales[torch.randint(len(scales), (n * m,), generator=gen)]
-    z = torch.randn(n * m, 3, generator=gen, dtype=x0_b.dtype)
+    z = torch.randn(n * m, nx, generator=gen, dtype=x0_b.dtype)
     x0 = x0_b[idx] + s[:, None] * torch.einsum("nij,nj->ni", chol[idx], z)
     if cost_f.weak:
-        eta = s[:, None, None] * cost_f.cfg.sigma_q * torch.randn(n * m, cost_f.cfg.n_obs - 1, 3, generator=gen,
+        eta = s[:, None, None] * cost_f.cfg.sigma_q * torch.randn(n * m, cost_f.cfg.n_obs - 1, nx, generator=gen,
                                                                   dtype=x0_b.dtype)
         x = torch.cat([x0, eta.flatten(1)], 1)
     else:
@@ -225,7 +228,8 @@ class LearnedGradient:
     def _pred(self, x, k, fwd, weak):
         """Predicted grad J_o in PHYSICAL units."""
         if self.cfg.arch == "adjoint":
-            st = (fwd["x_obs"][:, :-1] - self.ctrl_mean[:3]) / self.ctrl_std[:3]       # x_{t_0 .. t_{L-1}}
+            nx = fwd["x_obs"].shape[-1]
+            st = (fwd["x_obs"][:, :-1] - self.ctrl_mean[:nx]) / self.ctrl_std[:nx]     # x_{t_0 .. t_{L-1}}
             return adjoint_recursion(self.net(st), fwd["r"], weak)
         return self.net((x - self.ctrl_mean) / self.ctrl_std, k, fwd["obs"]) * self.g_scale
 
@@ -249,7 +253,8 @@ class LearnedGradient:
                 i = perm[b0:b0 + cfg.batch_size]
                 opt.zero_grad()
                 if cfg.arch == "adjoint" and cfg.loss == "jacobian":
-                    st = (train["x_obs"][i][:, :-1] - self.ctrl_mean[:3]) / self.ctrl_std[:3]
+                    nx = train["x_obs"].shape[-1]
+                    st = (train["x_obs"][i][:, :-1] - self.ctrl_mean[:nx]) / self.ctrl_std[:nx]
                     loss = ((self.net(st) - train["jac"][i]) / self.jac_scale).pow(2).mean()
                 else:
                     pred = self._pred(train["x"][i], train["k"][i], sub(train, i), weak)
@@ -278,7 +283,8 @@ class LearnedGradient:
 
     def state_dict(self) -> dict:
         n = self.net
-        kw = (dict(hidden=self.cfg.hidden, n_layers=self.cfg.n_layers) if self.cfg.arch == "adjoint" else
+        kw = (dict(hidden=self.cfg.hidden, n_layers=self.cfg.n_layers, **({"nx": n.nx} if n.nx != 3 else {}))
+              if self.cfg.arch == "adjoint" else
               dict(d=n.d, hidden=self.cfg.hidden, n_layers=self.cfg.n_layers, emb_dim=self.cfg.emb_dim,
                    log_k=self.cfg.log_k, d_obs=n.d_obs))
         return {"net": n.state_dict(), "cfg": asdict(self.cfg), "ctrl_mean": self.ctrl_mean, "ctrl_std": self.ctrl_std,
@@ -294,12 +300,12 @@ class LearnedGradient:
         return cls(net, cfg, sd["ctrl_mean"], sd["ctrl_std"], sd["g_scale"])
 
 
-def build_lg(d: int, n_obs: int, cfg: LGConfig, ctrl_mean, ctrl_std, train_pairs: dict) -> LearnedGradient:
+def build_lg(d: int, n_obs: int, cfg: LGConfig, ctrl_mean, ctrl_std, train_pairs: dict, nx: int = 3) -> LearnedGradient:
     torch.manual_seed(cfg.seed)
     if cfg.arch == "adjoint":
-        net = AdjointNet(cfg.hidden, cfg.n_layers)
+        net = AdjointNet(cfg.hidden, cfg.n_layers, nx=nx)
     else:
-        net = GradNet(d, cfg.hidden, cfg.n_layers, cfg.emb_dim, cfg.log_k, d_obs=2 * n_obs * 3)
+        net = GradNet(d, cfg.hidden, cfg.n_layers, cfg.emb_dim, cfg.log_k, d_obs=2 * n_obs * nx)
     return LearnedGradient(net.to(ctrl_mean.dtype), cfg, ctrl_mean, ctrl_std,
                            train_pairs["g"].std(0).clamp_min(1e-12))
 
@@ -331,15 +337,15 @@ def learned_grad_cost(cost: FourDVarCost, learner) -> FourDVarCost:
 def run_learned_gradient(cost: FourDVarCost, x0_init: torch.Tensor, learner, method: str, lr: float,
                          max_iter: int = 1000, tol: float = 1e-6, diag_exact: bool = True) -> dict:
     """Frozen inference; record compatible with run_fourdvar (+ n_fwd_evals, cos_ghat_grad)."""
-    n = x0_init.shape[0]
-    eta0 = torch.zeros(n, cost.cfg.n_obs - 1, 3, dtype=x0_init.dtype) if cost.weak else None
+    n, nx = x0_init.shape
+    eta0 = torch.zeros(n, cost.cfg.n_obs - 1, nx, dtype=x0_init.dtype) if cost.weak else None
     c = cost.pack(x0_init, eta0).detach().clone()
     wolfe = method == "lbfgs_wolfe"
     lg_cost = learned_grad_cost(cost, learner) if wolfe else None
     teacher = ReferenceStep(c, method=method, lr=lr, cost=lg_cost)
     active, n_fwd = torch.ones(n, dtype=c.dtype), torch.zeros(n, dtype=torch.long)
     outer, fwd_hist = torch.zeros(n, dtype=torch.long), [torch.zeros(n, dtype=torch.long)]   # forward runs to iterate k
-    x0_hist, j_hist, cos_hist, cosg_hist = [c[:, :3].clone()], [], [], []
+    x0_hist, j_hist, cos_hist, cosg_hist = [c[:, :nx].clone()], [], [], []
     t0, j_prev = time.perf_counter(), None
     for k in range(max_iter):
         fwd = forward_run(cost, c)
@@ -362,7 +368,7 @@ def run_learned_gradient(cost: FourDVarCost, x0_init: torch.Tensor, learner, met
             cos_hist.append(torch.nn.functional.cosine_similarity(f, g_ex, dim=1))
             cosg_hist.append(torch.nn.functional.cosine_similarity(g_hat, g_ex, dim=1))
         c = c - f
-        x0_hist.append(c[:, :3].clone())
+        x0_hist.append(c[:, :nx].clone())
         j_prev = j
     wall = time.perf_counter() - t0
     with torch.no_grad():
@@ -371,7 +377,7 @@ def run_learned_gradient(cost: FourDVarCost, x0_init: torch.Tensor, learner, met
     k_run = len(x0_hist) - 1
     pad = max_iter - k_run
     x0_iter = torch.stack(x0_hist, 1)
-    x0_iter = torch.cat([x0_iter, x0_iter[:, -1:].expand(n, pad, 3)], 1) if pad > 0 else x0_iter
+    x0_iter = torch.cat([x0_iter, x0_iter[:, -1:].expand(n, pad, nx)], 1) if pad > 0 else x0_iter
     j_iter = torch.stack(j_hist[: k_run + 1], 1)
     j_iter = torch.cat([j_iter, j_iter[:, -1:].expand(n, pad)], 1) if pad > 0 else j_iter
 
@@ -386,7 +392,7 @@ def run_learned_gradient(cost: FourDVarCost, x0_init: torch.Tensor, learner, met
     out = {"x0_iter": x0_iter.numpy(), "J_iter": j_iter.numpy(), "cos_step_grad": _pad(cos_hist),
            "cos_ghat_grad": _pad(cosg_hist), "n_grad_evals": np.zeros(n, dtype=np.int64), "n_fwd_evals": n_fwd.numpy(),
            "converged": ((active == 0) & (n_fwd < max_iter) & torch.isfinite(j_final)).numpy(),
-           "x0_a": c[:, :3].numpy(), "wall_s": wall, "control_final": c.numpy(),
+           "x0_a": c[:, :nx].numpy(), "wall_s": wall, "control_final": c.numpy(),
            "fwd_cum": _cum(fwd_hist, max_iter)}
     if cost.weak:
         out["eta_final"] = cost.unpack(c)[1].numpy()

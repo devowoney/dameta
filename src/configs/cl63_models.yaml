@@ -1,0 +1,22 @@
+# M10 model rectangle on the coupled slow-fast L63 (branch m10-coupled-l63) — same structure as src/configs/models.yaml.
+#
+#        F1 ──(emulator approximation)──▶ E1 (good), E1b (bad)       L1 = truth (observations, evaluation, reference)
+#        │ (physical misspecification)
+#        F2 ──(emulator approximation)──▶ E2 (good), E2b (bad)
+#
+# F: (sigma, rho, beta) * (1 + eps d) in BOTH subsystems, tau / S / c / c_z unchanged. Emulator files are picked by the
+# screen (src/cl63_emulators.py select) and written here after the screen (null = not selected yet).
+
+L1: {sigma: 10.0, rho: 28.0, beta: 2.6666666666666665, tau: 0.1, S: 1.0, c: 0.15, cz: 0.15, dt: 0.01}
+direction: [1.0, 1.0, 1.0]
+eps1: 0.03
+eps2: 0.18
+
+models:
+  l1: {kind: cl63, eps: 0.0}
+  f1: {kind: cl63, eps: "${eps1}"}
+  f2: {kind: cl63, eps: "${eps2}"}
+  e1: {kind: emulator, file: null, teacher: f1}
+  e2: {kind: emulator, file: null, teacher: f2}
+  e1b: {kind: emulator, file: null, teacher: f1}
+  e2b: {kind: emulator, file: null, teacher: f2}

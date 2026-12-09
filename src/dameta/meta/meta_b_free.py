@@ -147,7 +147,7 @@ def train_free_delta(learner: DirectDelta, make_cost, x0_b: torch.Tensor, method
     """Episodes over batches of train cases (theta + Adam state persist); optional best epoch on val (frozen,
     learner only, median J after select_k iterations)."""
     d = learner.net.d
-    pack = lambda xb: torch.cat([xb, torch.zeros(xb.shape[0], d - 3, dtype=xb.dtype)], 1)  # noqa: E731
+    pack = lambda xb: torch.cat([xb, torch.zeros(xb.shape[0], d - xb.shape[1], dtype=xb.dtype)], 1)  # noqa: E731  (nx = xb.shape[1])
     opt = torch.optim.Adam(learner.net.parameters(), lr=cfg.meta_lr)
     gen = torch.Generator().manual_seed(cfg.train_seed)
     n, hist = x0_b.shape[0], []

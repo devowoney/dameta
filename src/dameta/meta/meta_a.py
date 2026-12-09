@@ -94,10 +94,10 @@ class UnrollConfig:
     use_k: bool = True               # False: no emb(k) input (M9 grid v4 input "(x)")
 
 
-def standardize_grad(g: torch.Tensor, d: int) -> torch.Tensor:
-    """g / RMS(g) per case and per control block (x0 | eta) — as Meta-B."""
+def standardize_grad(g: torch.Tensor, d: int, nx: int = 3) -> torch.Tensor:
+    """g / RMS(g) per case and per control block (x0 | eta) — as Meta-B. nx = state dimension (M10: 6)."""
     out = torch.empty_like(g)
-    for a, b in [(0, 3)] + ([(3, d)] if d > 3 else []):
+    for a, b in [(0, nx)] + ([(nx, d)] if d > nx else []):
         blk = g[:, a:b]
         out[:, a:b] = blk / blk.pow(2).mean(1, keepdim=True).sqrt().clamp_min(TINY)
     return out

@@ -1,0 +1,292 @@
+"""
+M10 grid v4 tables on the coupled L63 = src/report_m9_v4.py (M9 grid v4) on the records of src/cl63_v4.py.
+Per SETTING (13 = M9 report_m9_phys.GROUPS x strong / weak; the OSSE perfect model is strong only), cases pooled over
+the problems of the setting.
+
+TABLE 1 — rollout learner (K = 20 unrolled, 2 x 64 MLP): rows = input (-x / -xk / -xkg / -xkgo), column groups =
+training strategy (SR reconstruction | SI teacher imitation | UR minimise J).
+TABLE 2 — architecture: rollout (best of the 12 Table-1 cells, selected on the sel split) | Delta-S-xkgo |
+Delta-H-xkgo | LG-S-local, + the L-BFGS teacher.
+
+Metrics per case (then pooled over the cases of the setting; mean ± std, cost: median [fraction reached]):
+    IC        |x0_a - x_true(0)|_2 (6 variables)
+    fcst      forecast RMSE: estimation-model forecast from the analysis (eta in the window, weak) over the 5 TU after
+              the window end, RMS over the 6 variables, averaged over leads 1..500; blow-ups (>= 1e3 or non-finite
+              with a finite J) left out and counted (b = n)
+    physical consistency (replaces M9's D_est, pilot 2026-12-08), Q evaluated with the TRUE equations of the setting's
+    truth (L1 | F1 | F2) at x0_a and at x_true(0) (src/dameta/coupled/phys.py):
+      ΔE fast   |V_f(x0_a) - V_f(x_t)| / std_cases(V_f(x_t)),  V_f = x² + y² + (z − σ − ρ)²  (fast L63 energy function)
+      cos fast  cos(f_fast(x0_a), f_fast(x_t)) of the true tendency of the fast subsystem
+      ΔFTLE     |λ(x0_a) - λ(x_t)| / std_cases(λ(x_t)),  λ = leading finite-time Lyapunov exponent over 10 steps
+    cost      Table 1: model runs until J <= 1.01 J*_T (J*_T = final J of the L-BFGS teacher on the same case), median
+              over the cases that reach it [fraction reached]; g = gradients, f = forward runs (LG-S-local, line-search
+              trials included); learners without gradient input run no model (0)
+    runs      Table 2: model runs per case to the method's own stopping point (gradient = 1 run; LG-S-local: forward
+              runs incl. line-search trials), mean
+Diverged cases (non-finite final J or |x0_a| > 1e3) are left out of every metric and counted (d = n).
+Table-2 rollout row (pilot: forecast RMSE and computational cost), on the SELECTION split "sel" (never test): among
+the 12 rollout cells whose mean runs per case <= the teacher's, the lowest median forecast RMSE; if none is that
+cheap, the lowest median forecast RMSE overall (flagged †). Selection scores in the appendix.
+
+    python src/cl63_v4_report.py cases <truth> <model> <constraint> [split ...]   # per-case CSVs (HPC)
+    python src/cl63_v4_report.py tables [test|train]                              # -> tmp/results/m10v4/m10v4_tables_<split>.md
+"""
+
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+import xarray as xr
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "src/scripts"))
+
+from dameta.coupled.cl63 import CL63Model  # noqa: E402
+from dameta.coupled.da import TRUTH_DIRS, analysis_trajectory, setup, truth_params  # noqa: E402
+from dameta.coupled.phys import energy_terms, ftle, tendency_terms  # noqa: E402
+from m10v4_lists import INPUTS, LEARNERS, PROBLEMS  # noqa: E402
+
+RES = ROOT / os.environ.get("M10V4_RES", "tmp/results/m10v4")           # smoke: tmp/results/m10v4_smoke
+CASES = RES / "cases"
+BLOWUP, F_LEADS, N_EVAL = 1e3, 500, 200
+TEACHER = "teacher"
+STRATS = {"SR": "reconstruction error ‖x₀ᴷ − x₀ᵗʳᵘᵉ‖²", "SI": "teacher imitation Σₖ ‖Δₖ − Δₖ_T‖² / ‖Δₖ_T‖²",
+          "UR": "minimise J(x₀ᴷ)"}
+INPUT_LAB = {"x": "(x)", "xk": "(x, k)", "xkg": "(x, k, ∇J)", "xkgo": "(x, k, ∇J, yᵒᵇˢ)"}
+ARCH = {"rollout": [f"{s}-{x}" for s in STRATS for x in INPUTS], "delta supervised (Delta-S)": ["DS-xkgo"],
+        "delta hybrid (Delta-H)": ["DH-xkgo"], "local gradient estimation (LG-S)": ["LG-L"]}
+LABEL = {"DS-xkgo": "Delta-S-xkgo", "DH-xkgo": "Delta-H-xkgo", "LG-L": "LG-S-local", TEACHER: "L-BFGS teacher"}
+SETTINGS = [("OSSE", "perfect model", [("F1", "f1"), ("F2", "f2")], ("strong",),
+             "analysis model = truth model (F1 | F1 truth, F2 | F2 truth)"),
+            ("OSSE", "model approximation — good emulator", [("F1", "e1"), ("F2", "e2")], ("strong", "weak"),
+             "good emulator of the truth model (E1 | F1 truth, E2 | F2 truth)"),
+            ("OSSE", "model approximation — bad emulator", [("F1", "e1b"), ("F2", "e2b")], ("strong", "weak"),
+             "bad emulator of the truth model (E1b | F1 truth, E2b | F2 truth)"),
+            ("OSE", "model specification — good (F1, mild)", [("L1", "f1")], ("strong", "weak"),
+             "mild misspecification: F1 (eps 0.03) vs the L1 truth"),
+            ("OSE", "model specification — bad (F2, strong)", [("L1", "f2")], ("strong", "weak"),
+             "strong misspecification: F2 (eps 0.18) vs the L1 truth"),
+            ("OSE", "model approximation — good emulators (E1, E2)", [("L1", "e1"), ("L1", "e2")], ("strong", "weak"),
+             "good emulators E1, E2 vs the L1 truth (approximation + teacher misspecification)"),
+            ("OSE", "model approximation — bad emulators (E1b, E2b)", [("L1", "e1b"), ("L1", "e2b")],
+             ("strong", "weak"), "bad emulators E1b, E2b vs the L1 truth")]
+COLS = ("ic", "fc", "dE_fast", "cos_fast", "dftle", "cost", "runs")
+
+
+def rec_path(truth, model, con, learner, split) -> Path:
+    return RES / truth / f"{model}_{con}_{learner}_{split}.nc"
+
+
+def case_path(truth, model, con, split) -> Path:
+    return CASES / f"{truth}_{model}_{con}_{split}.csv"
+
+
+# ---- per-case metrics -----------------------------------------------------------------------------------------------
+def to_target(ds, j_star):
+    """Per-case model runs until J <= 1.01 J*_T (NaN = not reached) and the unit."""
+    J = ds.J_iter.values
+    hit = J <= 1.01 * j_star[:, None]
+    k = np.where(hit.any(1), hit.argmax(1), -1)
+    if "fwd_cum" in ds:
+        cum, unit = ds.fwd_cum.values, "f"
+    else:
+        cum, unit = ds.grad_cum.values, "g"
+    rows = np.arange(len(k))
+    return np.where(k >= 0, cum[rows, np.clip(k, 0, cum.shape[1] - 1)], np.nan), unit
+
+
+def runs(ds):
+    if "fwd_cum" in ds:
+        return ds.fwd_cum.values[:, -1].astype(float) + ds.n_grad_evals.values
+    return ds.grad_cum.values[:, -1].astype(float) + ds.n_fwd_evals.values
+
+
+@torch.no_grad()
+def phys_q(x, p, step):
+    u = torch.tensor(x)
+    own, cpl = tendency_terms(u, p)
+    with torch.enable_grad():
+        lam = ftle(step, u, 10).detach()
+    return {"E_f": energy_terms(u, p)["E_f"].numpy(), "f_fast": (own + cpl)[:, :3].numpy(), "ftle": lam.numpy()}
+
+
+def cases(truth, model, con, splits=("test", "sel", "train")):
+    """Per-case metrics of every learner record of one problem -> one CSV per split."""
+    torch.set_default_dtype(torch.float64)
+    CASES.mkdir(parents=True, exist_ok=True)
+    for split in splits:
+        tf = rec_path(truth, model, con, TEACHER, split)
+        if not tf.exists():
+            print("no teacher record", truth, model, con, split)
+            continue
+        T = xr.load_dataset(tf)
+        P = setup(model, con, split, T.sizes["ic"], data_dir=TRUTH_DIRS[truth])
+        ds0, cost, step = P["ds"], P["cost"], P["step"]
+        p = truth_params(ds0)
+        tstep = CL63Model(p).step
+        xt = ds0.x_true.values
+        L = cost.cfg.window
+        Qt = phys_q(xt[:, 0], p, tstep)
+        sd = {k: float(np.std(Qt[k])) for k in ("E_f", "ftle")}
+        jstar = T.J_iter.values[:, -1]
+        rows = []
+        for lr in LEARNERS:
+            f = rec_path(truth, model, con, lr, split)
+            if not f.exists():
+                continue
+            ds = xr.load_dataset(f)
+            c = torch.tensor(ds.control_final.values)
+            x0 = ds.x0_a.values
+            ok = np.isfinite(ds.J_iter.values[:, -1]) & np.isfinite(x0).all(1) & (np.abs(x0).max(1) < BLOWUP)
+            cs = torch.where(torch.tensor(ok)[:, None], torch.nan_to_num(c), P["cost"].pack(
+                P["x0_b"], torch.zeros(len(ok), cost.cfg.n_obs - 1, P["x0_b"].shape[1])) if P["weak"] else P["x0_b"])
+            tr = analysis_trajectory(step, cs, cost, F_LEADS).numpy()
+            err = tr[:, L + 1:L + 1 + F_LEADS] - xt[:, L + 1:L + 1 + F_LEADS]
+            fc = np.sqrt((err ** 2).mean(2)).mean(1)
+            blown = ok & ~(fc < BLOWUP)
+            xs = np.where(ok[:, None], x0, xt[:, 0])                # diverged: placeholder (metrics masked below)
+            Qa = phys_q(xs, p, tstep)
+            cost_t, unit = to_target(ds, jstar)
+            fa, ft = Qa["f_fast"], Qt["f_fast"]
+            cosf = (fa * ft).sum(1) / (np.linalg.norm(fa, axis=1) * np.linalg.norm(ft, axis=1) + 1e-300)
+            nan = np.full(len(ok), np.nan)
+            rows.append(pd.DataFrame({
+                "learner": lr, "ic_id": np.arange(len(ok)), "ok": ok, "blown": blown, "unit": unit,
+                "ic": np.where(ok, np.linalg.norm(x0 - xt[:, 0], axis=1), nan),
+                "fc": np.where(ok & ~blown, fc, nan),
+                "dE_fast": np.where(ok, np.abs(Qa["E_f"] - Qt["E_f"]) / sd["E_f"], nan),
+                "cos_fast": np.where(ok, cosf, nan),
+                "dftle": np.where(ok, np.abs(Qa["ftle"] - Qt["ftle"]) / sd["ftle"], nan),
+                "cost": np.where(ok, cost_t, nan), "runs": runs(ds)}))
+        out = pd.concat(rows)
+        out.insert(0, "split", split)
+        out.insert(0, "constraint", con)
+        out.insert(0, "model", model)
+        out.insert(0, "truth", truth)
+        out.to_csv(case_path(truth, model, con, split), index=False)
+        print(f"{truth} {model} {con} {split}: {out.learner.nunique()} learners -> {case_path(truth, model, con, split)}")
+
+
+# ---- tables ---------------------------------------------------------------------------------------------------------
+def load_setting(probs, con, split):
+    fs = [case_path(t, m, con, split) for t, m in probs]
+    if not all(f.exists() for f in fs):
+        return None
+    return pd.concat([pd.read_csv(f) for f in fs])
+
+
+def ms(x):
+    x = np.asarray(x, float)
+    x = x[np.isfinite(x)]
+    return "·" if x.size == 0 else f"{x.mean():.3g} ± {x.std():.3g}"
+
+
+def cell_fmt(g: pd.DataFrame) -> dict:
+    """Formatted metrics of one learner (pooled cases)."""
+    div, blown = int((~g.ok).sum()), int(g.blown.sum())
+    c = g.cost.values[np.isfinite(g.cost.values)]
+    frac = c.size / max(int(g.ok.sum()), 1)
+    unit = g.unit.iloc[0]
+    r = g.runs.values[np.isfinite(g.runs.values)]
+    return {"ic": ms(g.ic) + (f" (d={div})" if div else ""), "fc": ms(g.fc) + (f" (b={blown})" if blown else ""),
+            "dE_fast": ms(g.dE_fast), "cos_fast": ms(g.cos_fast), "dftle": ms(g.dftle),
+            "cost": "not reached [0.00]" if c.size == 0 else f"{np.median(c):.3g} {unit} [{frac:.2f}]",
+            "runs": "·" if r.size == 0 else f"{r.mean():.3g}"}
+
+
+T1_COLS = [("ic", "IC"), ("fc", "fcst"), ("dE_fast", "ΔE fast"), ("cos_fast", "cos fast"), ("dftle", "ΔFTLE"),
+           ("cost", "cost")]
+T2_COLS = [("ic", "IC"), ("fc", "fcst RMSE"), ("dE_fast", "ΔE fast"), ("cos_fast", "cos fast"), ("dftle", "ΔFTLE"),
+           ("runs", "model runs / case")]
+
+
+def table1(df) -> list:
+    head = "| input | " + " | ".join(f"{s}: {lab}" for s in STRATS for _, lab in T1_COLS) + " |"
+    out = [head, "|---|" + "---|" * (len(T1_COLS) * len(STRATS))]
+    F = {lr: cell_fmt(g) for lr, g in df.groupby("learner")}
+    for x in INPUTS:
+        row = [f"-{x} {INPUT_LAB[x]}"]
+        for s in STRATS:
+            f = F.get(f"{s}-{x}")
+            row += [f[k] for k, _ in T1_COLS] if f else ["·"] * len(T1_COLS)
+        out.append("| " + " | ".join(row) + " |")
+    t = F.get(TEACHER)
+    if t:
+        out.append("| L-BFGS teacher (ref.) | " + " | ".join([t[k] for k, _ in T1_COLS] * len(STRATS)) + " |")
+    return out
+
+
+def select_rollout(sel):
+    """(cell, flagged, score rows, teacher runs) on the selection split."""
+    t_runs = float(sel[sel.learner == TEACHER].runs.mean())
+    rows = []
+    for c in ARCH["rollout"]:
+        g = sel[sel.learner == c]
+        if g.empty:
+            continue
+        fc, r = float(np.nanmedian(g.fc)) if g.fc.notna().any() else np.nan, float(g.runs.mean())
+        rows.append((c, fc, r, r <= t_runs))
+    ok = [r for r in rows if np.isfinite(r[1])]
+    cheap = [r for r in ok if r[3]]
+    best = min(cheap or ok, key=lambda r: r[1]) if ok else None
+    return (best[0] if best else None), (not cheap), rows, t_runs
+
+
+def table2(df, roll, flagged) -> list:
+    out = ["| architecture | selected variant | " + " | ".join(lab for _, lab in T2_COLS) + " |",
+           "|---|---|" + "---|" * len(T2_COLS)]
+    F = {lr: cell_fmt(g) for lr, g in df.groupby("learner")}
+    for arch, cands in ARCH.items():
+        c = roll if arch == "rollout" else cands[0]
+        f = F.get(c) if c else None
+        name = (LABEL.get(c, c) + (" †" if arch == "rollout" and flagged else "")) if c else "·"
+        out.append(f"| {arch} | {name} | " + (" | ".join(f[k] for k, _ in T2_COLS) if f else
+                                              " | ".join("·" for _ in T2_COLS)) + " |")
+    t = F.get(TEACHER)
+    if t:
+        out.append("| (reference) | L-BFGS teacher | " + " | ".join(t[k] for k, _ in T2_COLS) + " |")
+    return out
+
+
+def tables(split="test"):
+    lines = [f"# M10 grid v4 — coupled L63, M9 tables ({split} split{', first 200 train cases' if split == 'train' else ''})",
+             "", "Source: src/cl63_v4_report.py (definitions in its docstring); learners src/cl63_v4.py. Cells: mean ± std "
+             "over the pooled cases (cost: median [fraction reached]). Inputs -x (x) | -xk (x, k) | -xkg (x, k, ∇J) | "
+             "-xkgo (x, k, ∇J, yᵒᵇˢ); SR / SI / UR = rollout trained on reconstruction error / teacher imitation / J; "
+             "Delta-S, Delta-H = supervised / hybrid delta; LG-S-local = learned local tangent-linear operators + "
+             "L-BFGS. Physical consistency vs the truth with the true equations: ΔE fast, cos fast, ΔFTLE (10 steps). "
+             "Seed 0. Table-2 rollout row selected on the sel split (appendix).", ""]
+    appendix = ["## Appendix — Table-2 rollout selection on the sel split", "",
+                "Median forecast RMSE and mean model runs per case of every rollout cell; eligible = runs <= teacher.", ""]
+    for sc, label, probs, cons, note in SETTINGS:
+        for con in cons:
+            title = f"{sc} — {label} — {con}"
+            df, sel = load_setting(probs, con, split), load_setting(probs, con, "sel")
+            lines += [f"## {title}", ""]
+            if df is None or sel is None:
+                lines += ["(records incomplete)", ""]
+                continue
+            roll, flagged, rows, t_runs = select_rollout(sel)
+            n_t = int((df.learner == TEACHER).sum())
+            lines += [f"{note}. Problems: {', '.join(f'{m.upper()} | {t}' for t, m in probs)}; {n_t} cases.", "",
+                      "**Table 1 — rollout learner: input x training strategy**", ""] + table1(df) + [
+                      "", "**Table 2 — architecture (rollout row selected on sel)**", ""] + table2(df, roll, flagged) + [""]
+            appendix += [f"### {title}", "", f"teacher runs / case on sel: {t_runs:.3g}", "",
+                         "| rollout cell | median fcst RMSE (sel) | runs / case (sel) | eligible | selected |",
+                         "|---|---|---|---|---|"]
+            appendix += [f"| {c} | {fc:.3g} | {r:.3g} | {'yes' if e else 'no'} | "
+                         f"{'**yes**' + (' †' if flagged else '') if c == roll else ''} |" for c, fc, r, e in rows] + [""]
+    f = RES / f"m10v4_tables_{split}.md"
+    f.write_text("\n".join(lines + appendix) + "\n")
+    print(f"-> {f.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "cases":
+        cases(sys.argv[2], sys.argv[3], sys.argv[4], tuple(sys.argv[5:]) or ("test", "sel", "train"))
+    else:
+        tables(sys.argv[2] if len(sys.argv) > 2 else "test")

@@ -95,16 +95,17 @@ class DirectConfig:
                                     # shared M9 MLP backbone, memory flattened into the input; pilot 2026-12-04)
 
 
-def grad_scale(g: torch.Tensor, d: int) -> torch.Tensor:
+def grad_scale(g: torch.Tensor, d: int, nx: int = 3) -> torch.Tensor:
     """[n, d]: RMS of g per case and per control block (x0 | eta), broadcast to the block's components."""
     out = torch.empty_like(g)
-    for a, b in blocks(d):
+    for a, b in blocks(d, nx):
         out[:, a:b] = g[:, a:b].pow(2).mean(1, keepdim=True).sqrt().clamp_min(TINY)
     return out
 
 
-def blocks(d: int) -> list:
-    return [(0, 3)] + ([(3, d)] if d > 3 else [])
+def blocks(d: int, nx: int = 3) -> list:
+    """Control blocks (x0 | eta); nx = state dimension (3 = L63, 6 = M10 coupled L63)."""
+    return [(0, nx)] + ([(nx, d)] if d > nx else [])
 
 
 PAIR_KEYS = ("x", "g", "k", "case", "target", "obs_pair", "S", "Y")
@@ -235,9 +236,10 @@ class DirectNet(torch.nn.Module):
     """[x_std, g_std, emb(k) (, obs features)] -> u [n, d] (direction head + per-block log-magnitude head)."""
 
     def __init__(self, d: int, hidden: int = 64, n_layers: int = 2, emb_dim: int = 8, log_k: bool = True,
-                 d_obs: int = 0, max_log_dev: float = 10.0):
+                 d_obs: int = 0, max_log_dev: float = 10.0, nx: int = 3):
         super().__init__()
-        self.d, self.blocks, self.d_obs, self.max_log_dev = d, blocks(d), d_obs, max_log_dev
+        self.nx = nx
+        self.d, self.blocks, self.d_obs, self.max_log_dev = d, blocks(d, nx), d_obs, max_log_dev
         nb = len(self.blocks)
         self.emb = IterationEmbedding(emb_dim, log_input=log_k)
         layers, width = [], 2 * d + emb_dim + d_obs
@@ -308,21 +310,28 @@ class HistMLPNet(torch.nn.Module):
 
 
 def collect_delta_pairs(cost: FourDVarCost, x0_b: torch.Tensor, method: str, lr: float, max_iter: int = 1000,
-                        tol: float = 1e-6, cache: Optional[str] = None) -> dict:
+                        tol: float = 1e-6, cache: Optional[str] = None, runner=None) -> dict:
     """Teacher trajectory -> pairs (x^k, g^k, k, case, target Delta_t = x^{k+1} - x^k) over the active iterations
     (case = index of the case in `cost`, for its observation features). cache: optional .pt path (reused if it
-    exists and has the case index, so the teacher runs once for all runs)."""
+    exists and has the case index, so the teacher runs once for all runs). runner: optional teacher loop with the
+    signature of run_fourdvar (M10 coupled L63: a wrapper of coupled.da.run_fourdvar_d, any state dimension); its
+    "control_final" (full control) is used for the last iterate when present."""
     if cache and Path(cache).exists():
         p = torch.load(cache, weights_only=False)
         if "case" in p:
             return p
     from ..da.fourdvar import run_fourdvar
+    run_fourdvar = runner or run_fourdvar
     traj, grads, act = [], [], []
     res = run_fourdvar(cost, x0_b, method, lr, max_iter, tol,
                        on_step=lambda k, c, g, a: (traj.append(c.clone()), grads.append(g.clone()),
                                                    act.append(a.bool().clone())))
-    eta = torch.tensor(res["eta_final"]) if cost.weak else None
-    T = torch.stack(traj + [cost.pack(torch.tensor(res["x0_a"]), eta)], 1)     # [n, k_run + 1, d]
+    if "control_final" in res:
+        c_last = torch.as_tensor(res["control_final"])
+    else:
+        eta = torch.tensor(res["eta_final"]) if cost.weak else None
+        c_last = cost.pack(torch.tensor(res["x0_a"]), eta)
+    T = torch.stack(traj + [c_last], 1)                                          # [n, k_run + 1, d]
     G, A = torch.stack(grads, 1), torch.stack(act, 1)
     out = {key: [] for key in ("x", "g", "k", "case", "target")}
     for k in range(A.shape[1]):
@@ -411,7 +420,11 @@ class DirectDelta:
             for i, (a, b) in enumerate(self.net.blocks):
                 sc[a:b] = self.g_scale0[i]
             return gl / sc
-        return standardize_grad(gl, self.net.d)
+        return standardize_grad(gl, self.net.d, self._nx)
+
+    @property
+    def _nx(self) -> int:
+        return getattr(self.net, "nx", 3)
 
     # ---- the update ---------------------------------------------------------------------------------------------
     def base_dir(self, g, hist) -> torch.Tensor:
@@ -433,7 +446,7 @@ class DirectDelta:
         if self.cfg.hist_m:
             return self._delta_hist(x, g, k, hist)
         xl, gl = self.to_learner(x, g, ctx)
-        gs, g_in = grad_scale(gl, self.net.d), self._g_in(gl)
+        gs, g_in = grad_scale(gl, self.net.d, self._nx), self._g_in(gl)
         K = self.cfg.K
         if K == 1:
             return -gs * self.net(self._x_in(xl), g_in, k, obs)
@@ -471,7 +484,7 @@ class DirectDelta:
         if self.cfg.hist_m:
             u = t / grad_scale(self.base_dir(g, hist), self.net.d)
         else:
-            u = -self.step_to_learner(t, ctx) / grad_scale(gl, self.net.d)
+            u = -self.step_to_learner(t, ctx) / grad_scale(gl, self.net.d, self._nx)
         with torch.no_grad():
             for i, (a, b) in enumerate(self.net.blocks):
                 r = u[:, a:b].pow(2).mean(1).sqrt()
@@ -568,13 +581,14 @@ class DirectDelta:
 
     def state_dict(self) -> dict:
         return {"net": self.net.state_dict(), "cfg": asdict(self.cfg), "d": self.net.d, "d_obs": self.net.d_obs,
+                "nx": self._nx,
                 "ctrl_mean": self.ctrl_mean, "ctrl_std": self.ctrl_std, "g_scale0": self.g_scale0,
                 "n_obs": int(getattr(self.net, "n_obs", 0))}
 
     @classmethod
     def from_state_dict(cls, sd: dict) -> "DirectDelta":
         lrn = build_direct(sd["d"], DirectConfig(**sd["cfg"]), sd["ctrl_mean"], sd["ctrl_std"],
-                           n_obs=sd.get("n_obs", 0), d_obs=sd.get("d_obs", 0))
+                           n_obs=sd.get("n_obs", 0), d_obs=sd.get("d_obs", 0), nx=sd.get("nx", 3))
         lrn.net.load_state_dict(sd["net"])
         if "g_scale0" in sd:
             lrn.g_scale0 = sd["g_scale0"]
@@ -582,9 +596,10 @@ class DirectDelta:
         return lrn
 
 
-def build_direct(d: int, cfg: DirectConfig, ctrl_mean, ctrl_std, n_obs: int = 0, d_obs: Optional[int] = None
-                 ) -> DirectDelta:
-    """n_obs: observation times of the problem (needed with cfg.obs_input: d_obs = 7 n_obs)."""
+def build_direct(d: int, cfg: DirectConfig, ctrl_mean, ctrl_std, n_obs: int = 0, d_obs: Optional[int] = None,
+                 nx: int = 3) -> DirectDelta:
+    """n_obs: observation times of the problem (needed with cfg.obs_input: d_obs = (2 nx + 1) n_obs = 7 n_obs for
+    L63). nx: state dimension (M10 coupled L63: 6; MLP DirectNet only)."""
     torch.manual_seed(cfg.seed)
     if cfg.hist_m:                                    # history input (replaces the observations), raw coordinates
         assert cfg.coords == "raw" and not cfg.obs_input and n_obs, "hist_m: raw coordinates, no obs input, n_obs"
@@ -597,7 +612,7 @@ def build_direct(d: int, cfg: DirectConfig, ctrl_mean, ctrl_std, n_obs: int = 0,
                               kernel=cfg.kernel, log_k=cfg.log_k, max_log_dev=cfg.max_log_dev).to(ctrl_mean.dtype)
         return DirectDelta(net, cfg, ctrl_mean, ctrl_std)
     if d_obs is None:
-        d_obs = 7 * n_obs if cfg.obs_input else 0
+        d_obs = (2 * nx + 1) * n_obs if cfg.obs_input else 0
     if cfg.arch == "temporal":
         from .temporal_net import TemporalDeltaNet
         assert cfg.obs_input and d_obs, "arch temporal needs obs_input"
@@ -605,7 +620,7 @@ def build_direct(d: int, cfg: DirectConfig, ctrl_mean, ctrl_std, n_obs: int = 0,
                                kernel=cfg.kernel, log_k=cfg.log_k, max_log_dev=cfg.max_log_dev).to(ctrl_mean.dtype)
         return DirectDelta(net, cfg, ctrl_mean, ctrl_std)
     net = DirectNet(d, hidden=cfg.hidden, n_layers=cfg.n_layers, emb_dim=cfg.emb_dim, log_k=cfg.log_k,
-                    d_obs=d_obs, max_log_dev=cfg.max_log_dev).to(ctrl_mean.dtype)
+                    d_obs=d_obs, max_log_dev=cfg.max_log_dev, nx=nx).to(ctrl_mean.dtype)
     return DirectDelta(net, cfg, ctrl_mean, ctrl_std)
 
 
@@ -618,9 +633,9 @@ def run_direct(cost: FourDVarCost, x0_init: torch.Tensor, learner: DirectDelta, 
     decrease (or is not finite) the move is REJECTED and halved, x^{k+2} = x^k + (x^{k+1} - x^k) / 2 (memory, stopping
     rule and accepted point unchanged; the rejected gradient is counted). No extra model run. J_iter records the J of
     the last accepted iterate, and the returned analysis is the last accepted iterate."""
-    n = x0_init.shape[0]
+    n, nx = x0_init.shape
     if cost.weak and eta_init is None:
-        eta_init = torch.zeros(n, cost.cfg.n_obs - 1, 3, dtype=x0_init.dtype)
+        eta_init = torch.zeros(n, cost.cfg.n_obs - 1, nx, dtype=x0_init.dtype)
     c = cost.pack(x0_init, eta_init).detach().clone()
     learner.net.eval()
     obs, ctx = learner.obs_feats(cost), learner.case_ctx(cost)
@@ -637,7 +652,7 @@ def run_direct(cost: FourDVarCost, x0_init: torch.Tensor, learner: DirectDelta, 
     outer = torch.zeros(n, dtype=torch.long)
     active = torch.ones(n, dtype=c.dtype)
     n_evals = torch.zeros(n, dtype=torch.long)
-    x0_hist, j_hist, cos_hist, grad_hist = [c[:, :3].clone()], [], [], [torch.zeros(n, dtype=torch.long)]
+    x0_hist, j_hist, cos_hist, grad_hist = [c[:, :nx].clone()], [], [], [torch.zeros(n, dtype=torch.long)]
     t0 = time.perf_counter()
     j_prev = None
     for k in range(max_iter):
@@ -679,7 +694,7 @@ def run_direct(cost: FourDVarCost, x0_init: torch.Tensor, learner: DirectDelta, 
         cos_hist.append(torch.nn.functional.cosine_similarity(step, g, dim=1))
         # rejected cases: halve the rejected move from the last accepted point
         c = torch.where(rej[:, None], c_prev + (c - c_prev) / 2, c_prev - step)
-        x0_hist.append(c[:, :3].clone())
+        x0_hist.append(c[:, :nx].clone())
         j_prev = j
     wall = time.perf_counter() - t0
 
@@ -692,7 +707,7 @@ def run_direct(cost: FourDVarCost, x0_init: torch.Tensor, learner: DirectDelta, 
     k_run = len(x0_hist) - 1
     pad = max_iter - k_run
     x0_iter = torch.stack(x0_hist, 1)
-    x0_iter = torch.cat([x0_iter, x0_iter[:, -1:].expand(n, pad, 3)], 1) if pad > 0 else x0_iter
+    x0_iter = torch.cat([x0_iter, x0_iter[:, -1:].expand(n, pad, nx)], 1) if pad > 0 else x0_iter
     j_iter = torch.stack(j_hist[: k_run + 1], 1)
     j_iter = torch.cat([j_iter, j_iter[:, -1:].expand(n, pad)], 1) if pad > 0 else j_iter
     cos = torch.stack(cos_hist, 1) if cos_hist else torch.zeros(n, 0, dtype=c.dtype)
@@ -700,7 +715,7 @@ def run_direct(cost: FourDVarCost, x0_init: torch.Tensor, learner: DirectDelta, 
     out = {"x0_iter": x0_iter.numpy(), "J_iter": j_iter.numpy(), "cos_step_grad": cos.numpy(),
            "n_grad_evals": n_evals.numpy(),
            "converged": ((active == 0) & (n_evals < max_iter) & torch.isfinite(j_final)).numpy(),
-           "x0_a": c[:, :3].numpy(), "wall_s": wall, "control_final": c.numpy(),
+           "x0_a": c[:, :nx].numpy(), "wall_s": wall, "control_final": c.numpy(),
            "grad_cum": _pad_cum(grad_hist, max_iter)}
     if cost.weak:
         out["eta_final"] = cost.unpack(c)[1].numpy()
