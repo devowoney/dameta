@@ -89,3 +89,11 @@
   updated) and src/scripts/m10_lists.py -> tmp/scripts/m10_lists.py (m10_campaign_v4.sh updated). Kept in src/scripts:
   m8_lists.py, m9_lists.py, m10v4_lists.py (imported by reports / dameta.meta.m9_grid). Archived
   tmp/scripts/legacy/* still name the old path (not used).
+- 2026-12-11 Metrics revision (pilot): (1) DA badness per (truth, model), src/cl63_badness.py -> tmp/results/m10v5/badness.md
+  (chi2 at truth r_M = 2 J_o(x_t(0)) / p, fast / slow split; m / w vs the setting's truth; valid time; cos / rel. err of
+  grad J_o at x_b and x_t; 40-step TLM rel. error; dFTLE40). (2) Table 1 / 2 physics = |a6| (fast-stable CLV-6 part of
+  the IC error at t0, truth dynamics; bases cached tmp/results/m10v5/bases/), a6 share = |a6| / |e|, tendency anomaly
+  r_f fast / slow (phys.shock, estimation-model cloud); dE / cos / dFTLE moved to Table 2b; reference rows no DA (x_b)
+  and floor (x_true). Watchdog 97834 (tmp/scripts/campaign/m10v5_metrics1211.sh): 12 + 22 tasks done, no Traceback; old
+  CSV columns bit-identical to the backup tmp/results/m10v5/cases_pre1211/ (66 files); previous tables kept as
+  m10v5_tables_{test,train}_pre1211.md. No findings written.

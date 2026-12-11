@@ -263,3 +263,128 @@ elsewhere because the χ²-tuned Q is small.
 - No-DA reference and correction statistics: `tmp/scripts/v5/findings_v5.py` (job 97497) →
   `tmp/results/m10v5/findings/{fg_reference,corrections}.md`. Teacher iteration counts from the records
   (`J_iter`, `grad_cum`).
+
+## 7. Revised metrics: DA badness of the models and balance of the analyses [2026-12-11]
+
+Pilot request (2026-12-11): (1) a measure of how bad an estimation model is *for 4D-Var*, replacing the emulator
+label "bad = 2.5× the good one's 20-step error"; (2) physical-consistency metrics that are not a 1-D projection of the
+IC error: (i) the fast-stable (shock) part of the analysis error at t0, (ii) the tendency anomaly. Computed post hoc on
+the stored grid-v5 records (no DA or learner re-run); the earlier columns ΔE fast / cos fast / ΔFTLE are unchanged
+(bit-identical) and now form Table 2b of the grid tables.
+
+### 7.1 Methods
+
+**DA badness** (per (truth, estimation model), test split, 200 cases; every run starts from the TRUE initial state
+x_t(0), no analysis involved):
+- *χ² at the truth* r_M = 2 J_o(x_t(0); model) / p = mean over the observed values of ((H M^t(x_t(0)) − y) / σ_o)²
+  (p = 10: x and X at 5 times). Perfect model ≈ 1 (observation noise only); r_M − 1 = the model-error misfit that
+  strong 4D-Var can remove only by moving x0. Split on the observed fast (x) and slow (X) values.
+- *m, w*: RMS over the 6 variables of M^t(x_t(0)) − x_t(t), / σ_o, over 20 steps (m) and the 160-step window (w), vs
+  the truth of the setting (model_quality.md compared each emulator with its parent model).
+- *Valid time*: first time (TU) at which that RMS exceeds σ_o (horizon 11.6 TU).
+- *Gradient fidelity*: cos(∇J_o^model, ∇J_o^truth) at the first guess x_b (observation term only; J_b is common).
+- *TLM error*: ‖M′_model − M′_truth‖_F / ‖M′_truth‖_F of the 40-step (one observation interval) tangent-linear
+  propagators from x_t(0); ΔFTLE 40 = leading 40-step finite-time Lyapunov exponent, model − truth (TU⁻¹).
+
+**Balance of the analysis** (Tables 1 / 2 of the grid; per case, then mean over the cases of the setting):
+- *|a6|*: covariant split of the IC error e = x0_a − x_t(0) = e_U + a5 CLV_5 + a6 CLV_6 in the TRUTH dynamics
+  (e_U ∈ span BLV_1..4; CLV_5 slow-stable −1.47 / TU, CLV_6 fast-stable −14.5 / TU; unit vectors; BLV / FLV at x_t(0)
+  from the stored 1000-step past and 1160-step future). |a6| = the fast-stable part, i.e. the error the fast subsystem
+  expels at −14.5 / TU after the analysis (initialization shock). Same units as the IC error; floor 0.
+- *a6 share* = |a6| / |e| (fraction of the error that is shock-type; the CLVs are not orthogonal, so it can exceed 1).
+- *Tendency anomaly* r_f (M9 P3): f_M(x) = (M_est(x) − x) / dt; r_f = |f_M(x0_a) − f_M(x_nn)| / |f_M(x_nn)|, x_nn = the
+  nearest point of the ESTIMATION model's attractor cloud (10⁶ points), on the fast and the slow components.
+- *Reference rows*: the same metrics at the first guess ("no DA", x_b) and at the true initial state ("floor",
+  x_true).
+
+### 7.2 Results
+
+**Table 10.6 — DA badness of the estimation models (test, 200 cases; mean, except valid time = median).**
+
+| setting | truth | model | r_M | r_M fast (x) / slow (X) | w | w fast / slow | valid time (TU) | cos ∇J_o at x_b | TLM err (40 steps) | ΔFTLE 40 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| OSSE | F1 / F2 | F1 / F2 (perfect) | 1.02 / 1.02 | 1.01 / 1.03 | 0 | 0 / 0 | never | 1 | 0 | 0 |
+| OSSE | F1 | E1 (good) | 1.72 | 2.37 / 1.07 | 0.53 | 0.63 / 0.31 | 1.54 | 0.64 | 0.16 | 0.05 |
+| OSSE | F2 | E2 (good) | 1.76 | 2.37 / 1.15 | 0.65 | 0.70 / 0.46 | 1.35 | 0.66 | 0.20 | 0.08 |
+| OSSE | F1 | E1b (bad) | 3.63 | 5.27 / 1.99 | 1.51 | 1.42 / 1.31 | 0.65 | 0.40 | 0.35 | 0.16 |
+| OSSE | F2 | E2b (bad) | 5.86 | 7.80 / 3.92 | 2.10 | 1.70 / 2.11 | 0.54 | 0.30 | 0.42 | 0.20 |
+| OSE | L1 | F1 (mild spec.) | 2.67 | 4.30 / 1.04 | 0.63 | 0.87 / 0.11 | 1.29 | 0.68 | 0.09 | 0.09 |
+| OSE | L1 | F2 (strong spec.) | 7.62 | 13.9 / 1.32 | 2.30 | 3.14 / 0.64 | 0.25 | 0.23 | 0.56 | 0.37 |
+| OSE | L1 | E1 | 2.52 | 3.98 / 1.07 | 0.81 | 1.05 / 0.30 | 1.05 | 0.56 | 0.21 | 0.13 |
+| OSE | L1 | E2 | 8.11 | 14.9 / 1.37 | 2.40 | 3.24 / 0.71 | 0.24 | 0.15 | 0.66 | 0.45 |
+| OSE | L1 | E1b | 3.84 | 5.71 / 1.97 | 1.56 | 1.51 / 1.34 | 0.60 | 0.33 | 0.40 | 0.25 |
+| OSE | L1 | E2b | 8.99 | 14.7 / 3.25 | 2.89 | 3.35 / 1.87 | 0.22 | 0.11 | 0.82 | 0.56 |
+
+The truth model's own r is 1.02 in every setting (noise reference). Stds and the relative gradient errors are in
+tmp/results/m10v5/badness.md; the relative gradient error at x_t is not usable (the true gradient at the truth is
+noise-only, ~ 0, and the ratio explodes: 8–393).
+
+**Table 10.7 — Balance of the analyses, strong constraint (test).** |a6| / a6 share / r_f fast, means; Table-2
+learners and the reference rows (rollout = Table-2 selection as in Table 10.1).
+
+| setting | no DA (x_b) | L-BFGS | rollout (selected) | LG-S-local | Delta-H | Delta-S | floor (x_true): r_f fast |
+|---|---|---|---|---|---|---|---|
+| OSSE perfect | 0.21 / 0.03 / 0.073 | 1.60 / 0.40 / 0.284 | 0.76 / 0.11 / 0.121 | 1.22 / 0.27 / 0.212 | 1.47 / 0.32 / 0.257 | 0.49 / 0.10 / 0.119 | 0.071 |
+| OSSE good emulator | 0.28 / 0.04 / 0.077 | 1.59 / 0.36 / 0.243 | 1.28 / 0.26 / 0.180 | 1.29 / 0.26 / 0.178 | 1.70 / 0.32 / 0.236 | 0.40 / 0.07 / 0.095 | 0.076 |
+| OSSE bad emulator | 0.30 / 0.04 / 0.102 | 1.65 / 0.28 / 0.274 | 0.86 / 0.15 / 0.165 | 1.28 / 0.20 / 0.211 | 1.53 / 0.24 / 0.260 | 0.33 / 0.05 / 0.107 | 0.113 |
+| OSE spec good (F1) | 0.14 / 0.03 / 0.076 | 1.40 / 0.36 / 0.228 | 0.98 / 0.25 / 0.158 | 1.05 / 0.24 / 0.181 | 0.98 / 0.23 / 0.196 | 0.18 / 0.04 / 0.081 | 0.081 |
+| OSE spec bad (F2) | 0.78 / 0.13 / 0.079 | 3.17 / 0.32 / 0.425 | 1.32 / 0.23 / 0.133 | 1.86 / 0.25 / 0.229 | 1.46 / 0.19 / 0.168 | 0.77 / 0.13 / 0.082 | 0.117 |
+| OSE approx good | 0.53 / 0.09 / 0.099 | 2.41 / 0.33 / 0.320 | 1.32 / 0.27 / 0.171 | 1.45 / 0.24 / 0.197 | 1.26 / 0.19 / 0.182 | 0.54 / 0.09 / 0.101 | 0.100 |
+| OSE approx bad | 0.65 / 0.08 / 0.106 | 2.69 / 0.32 / 0.380 | 1.06 / 0.17 / 0.155 | 1.66 / 0.21 / 0.241 | 1.82 / 0.20 / 0.275 | 0.67 / 0.08 / 0.110 | 0.130 |
+
+r_f slow (not shown) varies by ≤ 0.09 between methods within a setting and is set by the model: 0.12–0.21 for the
+perfect / good / F1 / F2 settings, 0.26–0.37 in the bad-emulator settings, where the floor itself is 0.30–0.32.
+Weak-constraint and train-split rows: tmp/results/m10v5/m10v5_tables_{test,train}.md.
+
+### 7.3 How to read the new metrics
+
+- **r_M** is the model's badness in DA units: the misfit at the true state relative to the observation noise.
+  A perfect model gives ~1; r_M = 4 means three noise levels of misfit that strong 4D-Var can remove only by moving x0.
+  The fast / slow split shows where the model error sits.
+- **w / valid time** = how long the model's trajectory from the true state stays within σ_o of the truth (the window
+  is 1.6 TU).
+- **cos ∇J_o at x_b** = whether the model's adjoint points the minimiser in the right direction (1 = same as the
+  truth's; ~0 = unrelated). **TLM error** = how wrong the adjoint itself is over one observation interval.
+- **|a6|** = the part of the analysis error along the fast-stable direction. Such an error decays by ~e⁻²³ within
+  the window, so the observations hardly constrain it: |a6| measures the part of the correction that the data did not
+  constrain, and that the fast subsystem expels as an initialization shock after t0. Compare with the x_b row
+  (no DA) and with 0 (truth).
+- **a6 share** = the same as a fraction of the IC error; read it with |a6| (a small error can have a large share).
+- **r_f fast** = the shock seen in the estimation model's tendency. Read it against the floor (x_true) row, not 0:
+  the 6-D attractor cloud has a coarse sampling floor (0.07–0.13). The x_b row sits at or below the floor because
+  x_b is a forecast of the estimation model and lies on its attractor. **r_f slow** is dominated by the model (its
+  floor is 0.30 for the bad emulators) and does not separate the methods.
+
+### 7.4 Summary
+
+1. **The "bad emulator" is moderately bad; strong misspecification is worse.** The OSSE bad emulators leave 3.6
+   (E1b) and 5.9 (E2b) times the observation-noise misfit at the truth (good emulators 1.7–1.8), with a
+   gradient direction cos 0.30–0.40 and a valid time of 0.54–0.65 TU; they are the only models with a large slow
+   (X) misfit. The OSE F2 family (F2, E2, E2b) leaves 7.6–9.0 times the misfit, with a gradient direction cos
+   0.11–0.23 and a valid time of 0.22–0.25 TU. Model badness for DA is therefore not ordered by the emulator label:
+   OSE E2 ("good emulator") is worse than either OSSE bad emulator, because it inherits F2's misspecification.
+2. **Every 4D-Var correction adds fast-stable error, also with a perfect model.** In the perfect-model OSSE the
+   teacher has the lowest IC error (4.33 vs 5.85 for x_b) but raises |a6| from 0.21 to 1.60 (share 0.03 → 0.40) and
+   r_f fast from 0.073 to 0.284 (floor 0.071). Lowering J moves x0 also along a direction the observations do not
+   see.
+3. **Model error amplifies the shock.** In OSE F2 the teacher's |a6| is 3.17 (x_b 0.78) and r_f fast 0.425
+   (floor 0.117); in the bad-emulator settings 1.65–2.69 and 0.27–0.38.
+4. **The ranking broadly follows the correction size:** teacher > Delta-H ≈ LG-S > rollout > Delta-S ≈ x_b
+   (|a6| and r_f fast; the teacher is highest and Delta-S lowest in every setting; rollout ≈ Delta-H in OSE F1 and
+   OSE approx good, rollout ≈ LG-S in OSSE good emulator). The meta learners' smaller shock is the counterpart of their smaller correction (§3 v), not
+   a better-balanced correction; Delta-S, which hardly moves, scores as the first guess.
+5. **The slow subsystem shows no method effect**: r_f slow differs by ≤ 0.09 between methods and is set by the
+   estimation model.
+
+### 7.5 Limitations and reproducibility
+
+- The relative gradient error at x_t is ill-posed (see Table 10.6 note); r_f has a sampling floor of the 6-D cloud;
+  |a6| is evaluated at t0 only (the decay after t0 is not followed); the "shock = unconstrained direction" reading of
+  |a6| is an interpretation, not tested separately (e.g. by J's curvature along CLV_6).
+- Code: `src/cl63_badness.py` (badness, docstring = definitions; `run <truth> <model>`, `table`);
+  `src/cl63_v4_report.py` (|a6|, a6 share, r_f fast / slow, reference rows, Table 2b; CLV bases cached in
+  `tmp/results/m10v5/bases/`); list stage `badness` in `src/scripts/m10v4_lists.py`. Campaign
+  `tmp/scripts/campaign/m10v5_metrics1211.sh` (watchdog job 97834; 12 badness + 22 report tasks, no failure).
+- Outputs: `tmp/results/m10v5/badness.md`, `tmp/results/m10v5/badness/*.csv`,
+  `tmp/results/m10v5/m10v5_tables_{test,train}.md`; the previous tables and per-case CSVs are kept as
+  `m10v5_tables_{test,train}_pre1211.md` and `cases_pre1211/` (old columns verified bit-identical, 66 files).

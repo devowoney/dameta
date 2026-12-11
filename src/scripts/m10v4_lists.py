@@ -11,6 +11,7 @@ Stages (in order):
     cells   per (problem, learner): train -> test / sel / train(200) records; learner = the 12 rollout cells,
             Delta-S-xkgo, Delta-H-xkgo, LG-S-local, and the L-BFGS teacher (reference, J*)
     report  per-case metrics (src/cl63_v4_report.py cases) of every problem -> then `cl63_v4_report.py tables`
+    badness DA badness of every (truth, estimation model) pair (src/cl63_badness.py run) -> then `cl63_badness.py table`
 Problems (M9 GROUPS): OSSE truth F1 (F1 strong = perfect model; E1, E1b strong + weak), truth F2 (F2; E2, E2b);
 OSE truth L1 (F1, F2, E1, E2, E1b, E2b; strong + weak) = 22.
 """
@@ -88,6 +89,10 @@ def stage(name, smoke=False):
         for t, m, c in probs:
             outs = [f"{res}/cases/{t}_{m}_{c}_{s}.csv" for s in ("test", "sel", "train")]
             T.append(task(f"report_{t}_{m}_{c}", f"python src/cl63_v4_report.py cases {t} {m} {c}", outs))
+    elif name == "badness":                                # DA badness per (truth, estimation model), test split
+        from cl63_badness import PAIRS
+        for _, t, m in PAIRS:
+            T.append(task(f"badness_{t}_{m}", f"python src/cl63_badness.py run {t} {m}", [f"{res}/badness/{t}_{m}.csv"]))
     out = ROOT / f"tmp/lists/{TAG}_{name}{'_smoke' if smoke else ''}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(T, indent=1))
