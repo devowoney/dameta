@@ -6,7 +6,7 @@ unroll) with a generic state dimension nx:
     Delta_m = step_scale * ctrl_std * U_theta(c_std^m, g_std^m, emb(m)),  g^m = grad J(c^m)  (input (x, k, grad J))
     U_theta = FreeUpdateNet (2 x 64 SiLU + emb(k), zero-initialised head, output bound 5), K = 20 fixed steps.
     SR loss (state): mean_cases mean_v ((x0^K - x0_true) / std)^2        (truth of the train cases; x0 block only)
-    UR loss (raw):   mean_cases J(c^K)
+    UR loss (raw):   mean_cases J(c^K)        (grid v5, raw_rel: mean_cases J(c^K) / J(c^0), c^0 = first guess)
     SI loss (teacher_iter, grid v4): mean_cases sum_k |Delta_k - Delta_T^k|^2 / sum_k |Delta_T^k|^2 over the teacher's
                      active iterations k < K (Delta_k = the free-running rollout's own update, Delta_T^k = k-th update
                      of the strong-Wolfe L-BFGS teacher on the same case; meta_a.py loss teacher_iter)
@@ -31,7 +31,7 @@ TINY = torch.finfo(torch.float64).tiny
 
 @dataclass
 class RollConfig:
-    loss: str = "state"          # state (SR) | raw (UR) | teacher_iter (SI)
+    loss: str = "state"          # state (SR) | raw (UR) | raw_rel (UR grid v5: J(c^K) / J(c^0) per case) | teacher_iter (SI)
     use_grad: bool = True
     use_k: bool = True
     obs_input: bool = False
@@ -121,7 +121,12 @@ class Rollout:
         if self.cfg.loss == "state":
             sd = self.ctrl_std[:self.nx]
             return ((r["c"][:, :self.nx] - x0_true) / sd).pow(2).mean(1).mean()
-        return cost(*cost.unpack(r["c"])).mean()
+        jk = cost(*cost.unpack(r["c"]))
+        if self.cfg.loss == "raw_rel":                         # UR grid v5: per-case J(c^K) / J(c^0) (first guess)
+            with torch.no_grad():
+                j0 = cost(*cost.unpack(c0))
+            return (jk / j0.clamp_min(TINY)).mean()
+        return jk.mean()
 
     def fit(self, make_cost, c0_tr, xt_tr, val_cost, c0_va, xt_va, log=print) -> list:
         cfg = self.cfg

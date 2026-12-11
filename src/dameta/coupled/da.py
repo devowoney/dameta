@@ -13,6 +13,7 @@ Files (data_dir = tmp/data_cl63):
 """
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Optional
@@ -31,7 +32,14 @@ ROOT = Path(__file__).resolve().parents[3]
 REG_PATH = ROOT / "src/configs/cl63_models.yaml"
 DATA_DIR = ROOT / "tmp/data_cl63"
 # OSSE truths (M9-style grid v4, pilot 2026-12-08): truth = F1 / F2 generated, same seeds and recipe as L1
-TRUTH_DIRS = {"L1": DATA_DIR, "F1": ROOT / "tmp/data_cl63_tF1", "F2": ROOT / "tmp/data_cl63_tF2"}
+# Grid (env M10_GRID, default v4). v5 (pilot 2026-12-09): obs of x and X only; first guess = forecast of the problem's
+# OWN estimation model (cl63_<split>_seed42_bg_<model>.nc); static B per model (static_B_seed42_bg_<model>.json);
+# q re-tuned. Data: src/cl63_gen_data.py v5 <TRUTH>.
+GRID = os.environ.get("M10_GRID", "v4")
+GRID_DIRS = {"v4": {"L1": DATA_DIR, "F1": ROOT / "tmp/data_cl63_tF1", "F2": ROOT / "tmp/data_cl63_tF2"},
+             "v5": {"L1": ROOT / "tmp/data_cl63v5", "F1": ROOT / "tmp/data_cl63v5_tF1",
+                    "F2": ROOT / "tmp/data_cl63v5_tF2"}}
+TRUTH_DIRS = GRID_DIRS[GRID]
 EMU_DIR = ROOT / "tmp/emulators_cl63"
 SEED = 42
 
@@ -96,7 +104,14 @@ def setup(model: str, constraint: str, split: str, n: Optional[int] = None, b_in
     """Problem of `model` on `split`. q: weak-constraint Q variance (None = chi2 file)."""
     torch.set_default_dtype(torch.float64)
     ds = load_split(split, n, data_dir)
-    b = torch.tensor(json.loads((Path(data_dir) / f"static_B_seed{SEED}.json").read_text())["B"]) * b_infl
+    bg = Path(data_dir) / f"cl63_{split}_seed{SEED}_bg_{model}.nc"             # grid v5: per-model first guess
+    if bg.exists():
+        xb = xr.load_dataset(bg).x0_b
+        assert np.array_equal(xb.ic.values[:ds.sizes["ic"]], ds.ic.values), bg
+        ds["x0_b"] = (("ic", "var"), xb.values[:ds.sizes["ic"]])
+    bf = Path(data_dir) / f"static_B_seed{SEED}_bg_{model}.json"
+    bf = bf if bf.exists() else Path(data_dir) / f"static_B_seed{SEED}.json"
+    b = torch.tensor(json.loads(bf.read_text())["B"]) * b_infl
     nc = ds.sizes["ic"]
     b_inv = torch.linalg.inv(b).expand(nc, NX, NX).clone()
     weak = constraint == "weak"
@@ -151,11 +166,13 @@ class DirRecorder:
         return {"cos_truth": pad(self.ct, K + 1), "g1_move": pad(self.g1, K)}
 
 
-def run_fourdvar_d(cost: CostD, method: str, lr: float, max_iter: int = 1000, tol: float = 1e-6, on_step=None) -> dict:
-    """Generic copy of dameta.da.fourdvar.run_fourdvar (state dimension nx; full control iterates stored)."""
+def run_fourdvar_d(cost: CostD, method: str, lr: float, max_iter: int = 1000, tol: float = 1e-6, on_step=None,
+                   c_init: Optional[torch.Tensor] = None) -> dict:
+    """Generic copy of dameta.da.fourdvar.run_fourdvar (state dimension nx; full control iterates stored).
+    c_init: packed starting control (default: the first guess x0_b, eta = 0)."""
     n, nx = cost.x0_b.shape
     eta0 = torch.zeros(n, cost.cfg.n_obs - 1, nx) if cost.weak else None
-    c = cost.pack(cost.x0_b.clone(), eta0).detach().clone()
+    c = (cost.pack(cost.x0_b.clone(), eta0) if c_init is None else c_init).detach().clone()
     teacher = ReferenceStep(c, method=method, lr=lr, cost=cost if method == "lbfgs_wolfe" else None)
     outer, grad_hist = torch.zeros(n, dtype=torch.long), [torch.zeros(n, dtype=torch.long)]
     active = torch.ones(n, dtype=c.dtype)

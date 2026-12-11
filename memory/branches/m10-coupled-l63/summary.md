@@ -38,7 +38,7 @@ decisions.md (design choices + deviations from M9).
 - Shared M9 modules made nx-generic (default 3, L63 bit-identical: 180 tensors): meta_b_direct, meta_b_free,
   learned_gradient, meta_a, da_utils_obs.
 - Drivers: src/cl63_gen_data.py, cl63_emulators.py, cl63_select.py, cl63_run.py, cl63_report.py (classical grid),
-  cl63_v4.py + cl63_v4_report.py (grid v4). Lists: src/scripts/m10_lists.py (classical), m10v4_lists.py (v4).
+  cl63_v4.py + cl63_v4_report.py (grid v4). Lists: tmp/scripts/m10_lists.py (classical; moved from src/scripts 2026-12-11), m10v4_lists.py (v4).
   Test: src/tests/test_cl63.py.
 - Campaign (tmp/, not versioned): watchdog tmp/scripts/campaign/m10_campaign.py; m10_campaign_v4.sh (classical
   report), m10v4_qtune.sh, m10v4_campaign.sh; tmp/scripts/m10v4_data.sh, m10v4_regress.{py,sh}, m10v4_smoke.sh.

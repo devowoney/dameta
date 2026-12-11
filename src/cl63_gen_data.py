@@ -7,6 +7,8 @@ M10 data on the coupled slow-fast L63 (branch m10-coupled-l63; memory/branches/m
                                           # truth + obs + first guess, static B -> TRUTH_DIRS[TRUTH] (L1: tmp/data_cl63/,
                                           # F1 / F2: tmp/data_cl63_tF1/, tmp/data_cl63_tF2/ = OSSE truths, grid v4);
                                           # SPLITS comma list (default all: train, val, test, sel)
+    python src/cl63_gen_data.py v5 [TRUTH]    # grid v5 (2026-12-09): obs x, X only; per-model first guess + B
+                                          # -> tmp/data_cl63v5{,_tF1,_tF2}/ (data_v5)
 
 Data (truth L1, float64, one file per split, cl63_<split>_seed42.nc):
     x_true (ic, t, var)       t = 0 .. L + F (L = 160 window, F = 1000 forecast)
@@ -54,6 +56,12 @@ def spunup(model, n, gen):
 
 @torch.no_grad()
 def make_split(split: str, truth: str = "L1") -> xr.Dataset:
+    return _make_split(split, truth)[1]
+
+
+@torch.no_grad()
+def _make_split(split: str, truth: str = "L1"):
+    """(start of the first-guess forecast = x_true(t0 - TAU_B - SHIFT) + perturbation, dataset)."""
     torch.set_default_dtype(torch.float64)
     gen = torch.Generator().manual_seed(split_seed(split))
     model = CL63Model(model_params(truth.lower()))
@@ -64,9 +72,10 @@ def make_split(split: str, truth: str = "L1") -> xr.Dataset:
     y = x_true[:, t_obs] + np.sqrt(SIGMA_O2) * torch.randn(n, len(t_obs), NX, generator=gen)
     pert = np.sqrt(FG_VAR) * torch.randn(n, NX, generator=gen)
     pert[:, :3] = 0.0                       # fast: pure timing error (as M8-R); slow: perturbation (decisions.md)
-    x0_b = model.final_state(past[:, -1 - TAU_B - SHIFT] + pert, TAU_B)
+    start = past[:, -1 - TAU_B - SHIFT] + pert
+    x0_b = model.final_state(start, TAU_B)
     nt = WINDOW + FORECAST
-    return xr.Dataset(
+    return start, xr.Dataset(
         {"x_true": (("ic", "t", "var"), x_true.numpy()), "x_true_past": (("ic", "lag", "var"), past.flip(1).numpy()),
          "y_obs": (("ic", "t_obs", "var"), y.numpy()), "obs_mask": (("t_obs", "var"), np.ones((len(t_obs), NX), bool)),
          "x0_b": (("ic", "var"), x0_b.numpy())},
@@ -74,6 +83,56 @@ def make_split(split: str, truth: str = "L1") -> xr.Dataset:
         attrs={**model.params.to_dict(), "window": WINDOW, "forecast": FORECAST, "obs_every": OBS_EVERY,
                "sigma_o2": SIGMA_O2, "history": HISTORY, "tau_b": TAU_B, "time_shift": SHIFT, "fg_var": FG_VAR,
                "split": split, "seed": SEED, "truth": truth, "dataset": "CL63 (M10)"})
+
+
+V5_OBS = ("x", "X")                                  # grid v5 (pilot 2026-12-09): first variable of each subsystem
+V5_MODELS = {"L1": ["f1", "f2", "e1", "e2", "e1b", "e2b"], "F1": ["f1", "e1", "e1b"], "F2": ["f2", "e2", "e2b"]}
+
+
+@torch.no_grad()
+def data_v5(truth: str = "L1"):
+    """Grid v5 data from the v4 recipe (pilot 2026-12-09), into GRID_DIRS["v5"][truth]:
+    cl63_<split>_seed42.nc          v4 truth / obs (regenerated, checked bit-identical to the v4 file), obs_mask = x, X
+                                    only (y_obs keeps all 6 values: the unobserved ones are never used by the DA);
+                                    x0_b = the v4 (truth-model) first guess, kept for reference only
+    cl63_<split>_seed42_bg_<m>.nc   x0_b of estimation model m = m's forecast of TAU_B steps from the SAME perturbed
+                                    start x_true(t0 - 55) + (0, N(0, 2 I3)) as v4 (first guess from the analysis model)
+    static_B_seed42_bg_<m>.json     B = E[d d^T] - R, d = y_0(all 6, virtual full obs of the TRAIN cases, B only)
+                                    - x0_b^m, eig floor 1 % of tr(B) / 6 (v4 rule, per model)"""
+    from dameta.coupled.da import GRID_DIRS, build_step
+    torch.set_default_dtype(torch.float64)
+    src, dst = GRID_DIRS["v4"][truth], GRID_DIRS["v5"][truth]
+    dst.mkdir(parents=True, exist_ok=True)
+    steps = {m: build_step(m) for m in V5_MODELS[truth]}
+    for split in N_IC:
+        start, ds = _make_split(split, truth)
+        v4 = xr.load_dataset(src / f"cl63_{split}_seed{SEED}.nc")
+        same = all(np.array_equal(v4[v].values, ds[v].values) for v in ("x_true", "y_obs", "x0_b"))
+        assert same, f"{truth} {split}: regenerated data differ from the v4 file"
+        ds["obs_mask"] = (("t_obs", "var"), np.repeat(np.isin(VARS, V5_OBS)[None], ds.sizes["t_obs"], 0))
+        ds.attrs.update({"grid": "v5", "obs_vars": ",".join(V5_OBS)})
+        ds.to_netcdf(dst / f"cl63_{split}_seed{SEED}.nc")
+        xt0 = ds.x_true.values[:, 0]
+        for m, step in steps.items():
+            x0_b = rollout_nograd(step, start, TAU_B)[:, -1].numpy()
+            assert np.isfinite(x0_b).all() and np.abs(x0_b).max() < 1e3, f"{m} {split}: first guess blew up"
+            xr.Dataset({"x0_b": (("ic", "var"), x0_b)}, coords={"ic": ds.ic.values, "var": VARS},
+                       attrs={"model": m, "truth": truth, "tau_b": TAU_B, "rule": "estimation-model forecast"}
+                       ).to_netcdf(dst / f"cl63_{split}_seed{SEED}_bg_{m}.nc")
+            e = x0_b - xt0
+            print(f"{truth} {split} {m}: fg error RMS fast {np.sqrt((e[:, :3] ** 2).mean()):.3f} "
+                  f"slow {np.sqrt((e[:, 3:] ** 2).mean()):.3f}")
+            if split == "train":
+                d = ds.y_obs.values[:, 0] - x0_b
+                b = d.T @ d / len(d) - SIGMA_O2 * np.eye(NX)
+                w, v = np.linalg.eigh(b)
+                w = np.maximum(w, 0.01 * np.trace(b) / NX)
+                b = (v * w) @ v.T
+                (dst / f"static_B_seed{SEED}_bg_{m}.json").write_text(json.dumps(
+                    {"B": b.tolist(), "eig": w.tolist(), "model": m,
+                     "rule": "E[d d^T] - R, d = virtual full obs y_0 - x0_b(model) over the train cases, eig floor 1 %"},
+                    indent=1))
+                print(f"{truth} {m} static B diag", np.round(np.diag(b), 3).tolist())
 
 
 def data(truth: str = "L1", splits=None):
@@ -164,5 +223,7 @@ def check():
 if __name__ == "__main__":
     if sys.argv[1] == "data":
         data(sys.argv[2] if len(sys.argv) > 2 else "L1", sys.argv[3].split(",") if len(sys.argv) > 3 else None)
+    elif sys.argv[1] == "v5":
+        data_v5(sys.argv[2] if len(sys.argv) > 2 else "L1")
     else:
         check()

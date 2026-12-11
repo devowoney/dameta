@@ -27,7 +27,7 @@ Stages (python src/scripts/m9_lists.py <stage> <scope> [n_jobs] [cells]):
                     pair of {F, E, Eb}; strong; weak only between emulators (F is strong only)
               ose:  across families (physics change = other obs in the OSSE, so only in the OSE): F2<->F1, E2<->E1,
                     E2b<->E1b, strong + weak
-Lines run from the project root with src/scripts/sb_parallel.sh; logs tmp/logs/m9/, records tmp/results/m9/<truth>/,
+Lines run from the project root with tmp/scripts/sb_parallel.sh; logs tmp/logs/m9/, records tmp/results/m9/<truth>/,
 learners tmp/meta/m9/<truth>/. Record name: <model>_<scheme>_<pattern>_<cell>_s<seed>[_<method>][_from<A>]_test.nc
 """
 

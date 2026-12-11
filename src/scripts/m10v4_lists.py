@@ -22,9 +22,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from cl63_select import Q_GRID  # noqa: E402
+from dameta.coupled.da import GRID  # noqa: E402   env M10_GRID (v4 default | v5: obs x, X; per-model fg / B; UR J/J0)
 
-LOG = "tmp/logs/m10v4"
-RES = "tmp/results/m10v4"
+TAG = f"m10{GRID}"
+LOG = f"tmp/logs/{TAG}"
+RES = f"tmp/results/{TAG}"
+ENV = "" if GRID == "v4" else f"M10_GRID={GRID} "        # every v5 command carries the grid
+QTUNE = ({"F1": ("e1", "e1b"), "F2": ("e2", "e2b")} if GRID == "v4"
+         else {"L1": ("f1", "f2", "e1", "e2", "e1b", "e2b"), "F1": ("e1", "e1b"), "F2": ("e2", "e2b")})
 OSE_MODELS = ["f1", "f2", "e1", "e2", "e1b", "e2b"]
 PROBLEMS = ([("F1", "f1", "strong")] + [("F1", m, c) for m in ("e1", "e1b") for c in ("strong", "weak")]
             + [("F2", "f2", "strong")] + [("F2", m, c) for m in ("e2", "e2b") for c in ("strong", "weak")]
@@ -38,39 +43,52 @@ SMOKE = " --smoke"
 
 def task(tid, cmd, outs):
     lg = f"{LOG}/{tid}.log"
-    return {"id": tid, "cmd": f"{cmd} > {lg} 2>&1", "outputs": outs, "logs": [lg]}
+    return {"id": tid, "cmd": f"{ENV}{cmd} > {lg} 2>&1", "outputs": outs, "logs": [lg]}
+
+
+SMOKE_PROBLEMS = [("L1", "e1b", "weak"), ("F1", "e1", "strong")]   # OSE weak emulator + OSSE strong (tiny budgets)
 
 
 def stage(name, smoke=False):
     T = []
+    probs = PROBLEMS
+    if name in ("smoke_pairs", "smoke_cells"):            # smoke: 2 problems, all 16 learners, --smoke budgets
+        name, smoke, probs = name[6:], True, SMOKE_PROBLEMS
     sm = SMOKE if smoke else ""
     res = RES + ("_smoke" if smoke else "")
-    if name == "qtune":
-        for t, models in (("F1", ("e1", "e1b")), ("F2", ("e2", "e2b"))):
+    if name == "data":                                     # grid v5 data (src/cl63_gen_data.py v5)
+        from dameta.coupled.da import GRID_DIRS
+        for t in ("L1", "F1", "F2"):
+            d = GRID_DIRS["v5"][t].relative_to(ROOT)
+            T.append(task(f"data_v5_{t}", f"python src/cl63_gen_data.py v5 {t}",
+                          [f"{d}/cl63_{s}_seed42.nc" for s in ("train", "val", "test", "sel")]))
+    elif name == "qtune":
+        for t, models in QTUNE.items():
             for m in models:
                 for q in Q_GRID:
-                    out = f"tmp/results/m10/qtune_t{t}/{m}_q{q:g}.nc"
+                    out = (f"tmp/results/m10/qtune_t{t}/{m}_q{q:g}.nc" if GRID == "v4"
+                           else f"{RES}/qtune_t{t}/{m}_q{q:g}.nc")
                     T.append(task(f"qtune_t{t}_{m}_q{q:g}",
                                   f"python src/cl63_run.py classical --truth {t} --model {m} --constraint weak "
                                   f"--method lbfgs_wolfe --split train --n 50 --q {q:g} --no_diag --out {out}", [out]))
     elif name == "pairs":
-        for t, m, c in PROBLEMS:
-            pre = f"tmp/meta/m10v4{'_smoke' if smoke else ''}/pairs/{t}_{m}_{c}"
+        for t, m, c in probs:
+            pre = f"tmp/meta/{TAG}{'_smoke' if smoke else ''}/pairs/{t}_{m}_{c}"
             T.append(task(f"pairs_{t}_{m}_{c}{'_smoke' if smoke else ''}",
                           f"python src/cl63_v4.py pairs --truth {t} --model {m} --constraint {c}{sm}",
                           [f"{pre}_train.pt", f"{pre}_val.pt"]))
     elif name == "cells":
         for lr in sorted(LEARNERS, key=lambda x: SLOW_FIRST.index(x) if x in SLOW_FIRST else len(SLOW_FIRST)):
-            for t, m, c in PROBLEMS:
+            for t, m, c in probs:
                 outs = [f"{res}/{t}/{m}_{c}_{lr}_{s}.nc" for s in ("test", "sel", "train")]
                 T.append(task(f"cell_{t}_{m}_{c}_{lr}{'_smoke' if smoke else ''}",
                               f"python src/cl63_v4.py cell --truth {t} --model {m} --constraint {c} --learner {lr}{sm}",
                               outs))
     elif name == "report":                                 # per-case metrics of every problem (test, sel, train)
-        for t, m, c in PROBLEMS:
+        for t, m, c in probs:
             outs = [f"{res}/cases/{t}_{m}_{c}_{s}.csv" for s in ("test", "sel", "train")]
             T.append(task(f"report_{t}_{m}_{c}", f"python src/cl63_v4_report.py cases {t} {m} {c}", outs))
-    out = ROOT / f"tmp/lists/m10v4_{name}{'_smoke' if smoke else ''}.json"
+    out = ROOT / f"tmp/lists/{TAG}_{name}{'_smoke' if smoke else ''}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(T, indent=1))
     print(name, len(T), "tasks ->", out.relative_to(ROOT))

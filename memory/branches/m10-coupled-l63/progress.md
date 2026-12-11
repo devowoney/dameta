@@ -66,3 +66,26 @@
 - 2026-12-09 (pilot) 22 old M4-M6 Slurm wrappers / list scripts moved src/scripts -> tmp/scripts/legacy/ (not deleted;
   still in git history). Kept: m8_lists.py, m9_lists.py (imported by select_q.py / report_m9.py), sb_parallel.sh
   (watchdog), m10_lists.py, m10v4_lists.py.
+- 2026-12-09 GRID V5 (pilot: x0 from the analysis model, UR normalised, obs x-only; rerun all tables, >= 12 Slurm
+  jobs). Code: coupled/da.py GRID / GRID_DIRS, setup() loads per-model bg + B; cl63_gen_data.py v5 (regenerates the v4
+  recipe, asserts bit-identical, writes obs_mask x/X, bg + B per model); rollout.py loss raw_rel; cl63_v4.py UR ->
+  raw_rel under v5, outputs m10v5; cl63_select.py q (p from the mask, records m10v5/qtune_t<T>); m10v4_lists.py
+  (GRID tag, M10_GRID prefix, data stage, qtune incl. OSE L1, smoke_pairs / smoke_cells on L1 e1b weak + F1 e1
+  strong); cl63_v4_report.py (RES / table name per grid, v5 note). Launcher tmp/scripts/campaign/m10v5_campaign.sh
+  (data -> qtune -> q picks -> smoke -> pairs -> cells -> report -> tables; stops on an unfinished smoke task),
+  12 worker jobs + watchdog job 94924 (209); state tmp/logs/m10v5/campaign/<stage>/.
+- 2026-12-10 19:24 CAMPAIGN v5 DONE (watchdog 94924): data 3, qtune 120, smoke 34, pairs 22, cells 352, report 22;
+  no traceback, no 'running' cell. Tables tmp/results/m10v5/m10v5_tables_{test,train}.md (preview copies from 11:22
+  kept as *_preview.md). q picks tmp/results/m10v5/qtune_t{L1,F1,F2}.md (OSSE E2 weak on the lower edge, plateau rule).
+  Report prints 'running' for a learner with incomplete records (M10_CASES / M10_TABLE_SFX env for previews).
+  No findings written; not committed.
+- 2026-12-11 findings.md (branch) written (pilot request): M10 grid v5 — model error, strong / weak 4D-Var, meta
+  solvers, physical consistency (Tables 10.1-10.5, analysis, pilot Q&A, limitations). Support job 97497
+  (tmp/scripts/v5/findings_v5.py): no-DA (first-guess) reference with the report metrics + correction statistics ->
+  tmp/results/m10v5/findings/. Min-check jobs 97483-97493 cancelled by the pilot (not run). da.run_fourdvar_d gained
+  an optional c_init (default x_b, results unchanged). Not committed.
+- 2026-12-11 cleanup (pilot: "in src/ move the scripts used only for Slurm job submission to tmp/"):
+  src/scripts/sb_parallel.sh -> tmp/scripts/sb_parallel.sh (watchdog m10_campaign.py + m8 / m9 list docstrings
+  updated) and src/scripts/m10_lists.py -> tmp/scripts/m10_lists.py (m10_campaign_v4.sh updated). Kept in src/scripts:
+  m8_lists.py, m9_lists.py, m10v4_lists.py (imported by reports / dameta.meta.m9_grid). Archived
+  tmp/scripts/legacy/* still name the old path (not used).

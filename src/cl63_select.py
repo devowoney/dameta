@@ -20,7 +20,7 @@ import xarray as xr
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-from dameta.coupled.da import SEED, TRUTH_DIRS  # noqa: E402
+from dameta.coupled.da import GRID, SEED, TRUTH_DIRS  # noqa: E402
 
 DATA_DIR = TRUTH_DIRS["L1"]
 # grid v4 OSSE (2026-12-08): weak-constraint models per truth; records tmp/results/m10/qtune_t<T>/, picks in the truth dir
@@ -58,8 +58,15 @@ def lr_lists():
 
 def pick_q(truth: str = "L1"):
     models = MODELS if truth == "L1" else OSSE_WEAK[truth]
-    qdir = RES / ("qtune" if truth == "L1" else f"qtune_t{truth}")
-    out, md = {}, [f"# M10 chi2-tuned q, truth {truth} (weak L-BFGS, 50 train cases): median 2 J_min / p, p = 30", "",
+    if GRID == "v4":
+        res, p_obs = RES, P_OBS
+        qdir = RES / ("qtune" if truth == "L1" else f"qtune_t{truth}")
+    else:                                   # grid v5: records tmp/results/m10v5/qtune_t<T>/, p = number of observed values
+        res = ROOT / f"tmp/results/m10{GRID}"
+        qdir = res / f"qtune_t{truth}"
+        p_obs = int(xr.load_dataset(TRUTH_DIRS[truth] / f"cl63_train_seed{SEED}.nc").obs_mask.values.sum())
+    out, md = {}, [f"# M10 chi2-tuned q, truth {truth}, grid {GRID} (weak L-BFGS, 50 train cases): median 2 J_min / p, "
+                   f"p = {p_obs}", "",
                    "| model | " + " | ".join(f"{v:g}" for v in Q_GRID) + " | pick | non-finite |",
                    "|---|" + "---|" * (len(Q_GRID) + 2)]
     for m in models:
@@ -70,7 +77,7 @@ def pick_q(truth: str = "L1"):
                 continue
             j = xr.load_dataset(f).J_iter.values[:, -1]
             ndiv += int((~np.isfinite(j)).sum())
-            r[v] = float(np.nanmedian(2 * j / P_OBS))
+            r[v] = float(np.nanmedian(2 * j / p_obs))
         qs = sorted(r)
         if r[qs[0]] <= 1.05:          # chi2 cannot see the model error (r <= ~1 already at q -> 0): plateau edge
             q = max(v for v in qs if r[v] >= 0.95 * r[qs[0]])
@@ -84,7 +91,7 @@ def pick_q(truth: str = "L1"):
         md.append(f"| {m.upper()} | " + " | ".join(f"{r[v]:.2f}" if v in r else "—" for v in Q_GRID)
                   + f" | {q:g} ({rule}{', EDGE' if edge else ''}) | {ndiv} |")
     (TRUTH_DIRS[truth] / f"q_chi2_seed{SEED}.json").write_text(json.dumps(out, indent=1))
-    (RES / ("qtune.md" if truth == "L1" else f"qtune_t{truth}.md")).write_text("\n".join(md) + "\n")
+    (res / ("qtune.md" if truth == "L1" and GRID == "v4" else f"qtune_t{truth}.md")).write_text("\n".join(md) + "\n")
     print("\n".join(md))
 
 

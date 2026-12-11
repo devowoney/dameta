@@ -1,0 +1,265 @@
+# Findings — branch m10-coupled-l63
+
+# Milestone 10 — Model error, strong / weak 4D-Var and meta-learned solvers on a coupled slow–fast Lorenz-63: grid v5 [2026-12-11]
+
+Scope: the M9 grid-v4 tables (rollout learner by input × training strategy; best meta learner per architecture) on a
+coupled slow–fast L63, re-run as **grid v5** after three pilot changes (2026-12-09): (1) the first guess is a forecast
+of the problem's **own estimation model** (no longer the truth model); (2) the UR loss is normalised per case,
+J(c^K) / J(c^0); (3) only **x and X** (first variable of each subsystem) are observed. This section reports the
+impact of model error on 4D-Var and on the meta solutions, and the physical consistency of the analyses; it also
+records the answers to the pilot's questions of 2026-12-10/11.
+
+## Summary
+
+- **Model error turns strong 4D-Var's correction against the initial state.** Converged strong-Wolfe L-BFGS reduces
+  the IC error of the first guess by 26 % with the perfect model (OSSE, 5.85 → 4.33), by 17 % with a good emulator, by
+  0 % with a bad emulator, and **increases** it by 20–34 % in the OSE settings of the F2 family (F2: 8.46 → 11.3).
+- **The correction grows, it does not vanish.** With the bad emulator the median correction |x0_a − x_b| is 6.95
+  (4.55 good emulator) and J falls to 19 % of J(x_b) (41 % good): the minimiser goes further, towards a minimum that the
+  model error has displaced. The IC "0 %" is the mean of E1b getting worse (+0.28, median per case) and E2b better
+  (−0.54); 50 % of the cases improve. In OSE F2 only 28 % of the cases improve. Convergence costs more iterations
+  (median 24–37 vs 20–22; tails 263–438) but no strong run reaches the 1000-iteration cap.
+- **Physical consistency follows the same pattern.** With the perfect / good model the analysis is closer to the truth
+  than the first guess in fast energy, tendency direction and local growth rate; with a bad model it is further, even
+  where its IC error is unchanged (OSSE bad emulator: ΔE fast 0.265 → 0.362, cos fast 0.909 → 0.857), and much further in
+  OSE F2 (ΔE fast 0.316 → 0.781, cos fast 0.729 → 0.623, ΔFTLE 0.508 → 0.692).
+- **Weak constraint helps little, because Q is under-identified.** Weak 4D-Var reduces the OSE F2-family IC error by
+  4–8 % (F2: 11.3 → 10.4) and the physical distortion by 2–17 % (ΔE fast; F2 0.781 → 0.649), and changes the other
+  settings by ≤ 0.1. With x / X observations and B × 4, the χ² ratio is ≤ 1 already at q → 0 for most models, so the
+  tuned q is small (plateau picks; one lower-edge pick) and the minimiser still puts most of the misfit into x0.
+- **The meta learners' apparent robustness to model error is early stopping, not model-error correction.** The J-based
+  learners (rollout UR / SI, LG-S) make a third to two thirds of the teacher's correction (UR 36–65 %, LG-S 33–67 %) and stop at a higher J
+  (J(x_a)/J(x_b) 0.28–0.67 vs 0.19–0.25), so they compensate the model error less; they beat the teacher where it
+  degrades the first guess, but do not beat the first guess itself in OSE F2 (8.66 vs 8.46). Delta-S hardly moves
+  (median correction 0.08–0.23): its IC is the first guess. Delta-H in OSE F2 moves without improving (10 % of cases).
+- **Only the truth-trained SR corrects towards the truth** (IC better than x_b in 79–99 % of the cases; OSE F2
+  8.46 → 5.17, cos fast 0.831), while barely lowering J or raising it (J(x_a)/J(x_b) up to 1.09). Its training target
+  is the true initial state, unavailable in a real OSE; its better IC does not give a better forecast.
+- **The forecast is set by the model, not by the analysis.** Forecast RMSE (estimation-model forecast, 5 TU after the
+  window) ranges 5.9–13.5 across settings but varies by < 1 between methods within a setting; DA improves on the
+  no-DA forecast except, unexpectedly, in the perfect-model OSSE (no DA 5.89 vs 6.15–6.66) — open.
+
+## 1. Methods
+
+**Model and problems.** Coupled slow–fast L63 (L1): fast (x, y, z) and slow (X, Y, Z) L63 subsystems, τ = 0.1,
+coupling c = c_z = 0.15, σ 10, ρ 28, β 8/3, RK4 dt 0.01, d = 6 (decisions.md 2026-12-07). Model rectangle: F1 / F2 =
+L1 with (σ, ρ, β) × (1 + ε d), ε = 0.03 / 0.18; E1 / E2 good and E1b / E2b bad MLP-tendency emulators of F1 / F2
+(screen 2026-12-08). 22 problems in 13 settings: OSSE (truth F1 or F2; estimation model = the truth model [perfect,
+strong only], its good emulator or its bad emulator) and OSE (truth L1; F1 = mild misspecification, F2 = strong
+misspecification, E1 / E2 good emulators, E1b / E2b bad emulators), each strong and weak.
+
+**4D-Var problem (grid v5).** Window 160 steps (1.6 TU), observations every 40 steps (5 times) of **x and X only**
+(p = 10), R = 4 I. First guess x_b = forecast of 50 steps of the **problem's estimation model** from
+x_true(t0 − 55) + (0, N(0, 2 I3)) (fast part: timing error; slow part: perturbation), so x_b differs per model. Static
+B per model: B = E[d dᵀ] − R with d = y_0 − x_b over the 1000 training cases, y_0 = virtual full observations (all 6
+variables, used for B only), eigenvalues floored at 1 % of tr(B)/6, then × 4 in J_b. Weak constraint: model error η_i
+at the 4 later observation times, Q = q I, q chosen by χ² on 50 training cases (median 2 J_min / p, p = 10; plateau
+rule when the ratio is ≤ 1.05 already at the smallest q). q picks: OSE F1 0.3, F2 1, E1 0.001, E2 1, E1b 0.3, E2b 0.3;
+OSSE E1 0.001, E1b 0.3, E2 1e-4 (lower grid edge), E2b 0.1.
+
+**Solvers.** Reference = strong-Wolfe L-BFGS on the exact gradient (teacher; stop when the relative change of J < 1e-6,
+cap 1000). Meta learners, trained once (seed 0) on 1000 training cases, selected on 200 validation cases, tested on 200
+cases per problem; no truth and no teacher at inference:
+- *Rollout* (K = 20 unrolled steps, 2 × 64 SiLU MLP, bounded output): inputs x | (x, k) | (x, k, ∇J) | (x, k, ∇J, y),
+  trained by SR (‖x0^K − x0_true‖² / std², needs the truth of the training cases), SI (free-running imitation of the
+  teacher's updates) or UR (J(c^K) / J(c^0) per case). The Table-2 row is the cell with the lowest median forecast RMSE
+  among those not costlier than the teacher, on a separate selection split.
+- *Delta-S* (supervised, teacher-forced one-step regression of the teacher update) and *Delta-H* (inner chain of 10
+  sub-steps, one-step performance loss ⟨g^{k+1}, Δ̂^k⟩ / ⟨g^k, f^k⟩ along 20-iteration episodes): direction ×
+  log-magnitude output scaled by |∇J|, inputs (x, k, ∇J, y), backtracking safeguard, open-ended iterations.
+- *LG-S-local*: a learned 6 × 6 interval tangent-linear operator A_θ(x_{t_i}) = I + MLP (3 × 128) inside the exact
+  adjoint recursion λ_i = r_i + A_θᵀ λ_{i+1}, fitted to the good family emulator's one-interval Jacobians at sampled
+  states; it drives strong-Wolfe L-BFGS with forward runs only.
+
+**Metrics** (per case, pooled over the problems of a setting; mean ± std over cases). IC error |x0_a − x_true(0)|₂.
+Forecast RMSE of the estimation-model forecast from the analysis over leads 1–500 after the window. Physical
+consistency with the **true equations** at x0_a vs x_true(0): ΔE fast = |V_f(x0_a) − V_f(x_t)| / std(V_f(x_t)) (fast
+L63 energy function), cos fast = cosine of the true fast tendencies, ΔFTLE = error of the 10-step leading finite-time
+Lyapunov exponent / its std. Correction |x0_a − x_b|, J(x_a)/J(x_b) and the fraction of cases with a lower IC error
+than x_b (medians / fractions, from the records). **No-DA reference** = the first guess x_b scored with the same
+metrics.
+
+## 2. Results (test split, 200 cases per problem)
+
+**Table 10.1 — No DA vs converged 4D-Var vs the selected rollout, strong constraint.** IC error and forecast RMSE,
+mean ± std. Rollout = Table-2 selection (UR-xk perfect OSSE; SI-xkg OSE F1; UR-xkg otherwise).
+
+| setting | IC: no DA (x_b) | IC: L-BFGS | IC: rollout | fcst: no DA | fcst: L-BFGS | fcst: rollout |
+|---|---|---|---|---|---|---|
+| OSSE perfect | 5.85 ± 3.00 | **4.33 ± 2.86** | 5.76 ± 3.03 | **5.89 ± 3.35** | 6.66 ± 2.25 | 6.15 ± 3.21 |
+| OSSE good emulator | 5.52 ± 3.36 | **4.57 ± 3.30** | 5.03 ± 3.34 | 7.82 ± 3.13 | **7.22 ± 2.52** | 7.39 ± 2.64 |
+| OSSE bad emulator | 6.34 ± 4.03 | 6.34 ± 4.03 | **5.79 ± 3.78** | 13.5 ± 2.91 | 11.9 ± 2.63 | **11.8 ± 2.77** |
+| OSE spec good (F1) | 4.78 ± 2.22 | 4.26 ± 2.64 | **4.00 ± 1.98** | 6.78 ± 3.08 | **6.63 ± 2.37** | 6.70 ± 2.57 |
+| OSE spec bad (F2) | **8.46 ± 7.12** | 11.3 ± 9.06 | 8.66 ± 7.05 | 9.82 ± 2.86 | 9.30 ± 2.33 | **9.22 ± 2.28** |
+| OSE approx good (E1, E2) | 6.76 ± 6.13 | 8.24 ± 7.46 | **6.62 ± 6.06** | 8.68 ± 3.04 | 8.34 ± 2.70 | **8.21 ± 2.63** |
+| OSE approx bad (E1b, E2b) | 8.23 ± 7.06 | 9.85 ± 8.23 | **7.68 ± 6.80** | 13.4 ± 2.89 | **12.0 ± 2.80** | 12.1 ± 2.78 |
+
+Per problem (strong, teacher): OSSE E1b IC 5.47 → 5.81 (median change +0.28, 44 % of cases improve), E2b 7.20 → 6.87
+(−0.54, 56 %); OSE F2 8.46 → 11.26 (+1.91, 28 %), E2 8.80 → 11.93 (+2.46, 22 %), E2b 10.84 → 13.97 (+2.41, 29 %);
+F1 / E1 / E1b 4.7–5.6 → 4.3–5.7 (−0.59 to +0.07).
+
+**Table 10.2 — Correction size, J decrease and IC improvement per solver, strong constraint.** Median
+|x0_a − x_b|, median J(x_a)/J(x_b), fraction of cases with a lower IC error than x_b.
+
+| setting | L-BFGS | rollout UR-xkg | rollout SI-xkg | LG-S-local | Delta-S | Delta-H | SR-xkg (truth-trained) |
+|---|---|---|---|---|---|---|---|
+| OSSE perfect | 4.78 / 0.42 / 76 % | 2.24 / 0.56 / 82 % | 2.77 / 0.56 / 92 % | 3.10 / 0.51 / 71 % | 0.23 / 0.84 / 82 % | 3.64 / 0.46 / 76 % | 4.77 / 0.63 / 99 % |
+| OSSE good emulator | 4.55 / 0.41 / 68 % | 2.73 / 0.52 / 70 % | 0.91 / 0.72 / 75 % | 2.98 / 0.51 / 61 % | 0.18 / 0.90 / 75 % | 3.73 / 0.46 / 61 % | 4.21 / 0.64 / 93 % |
+| OSSE bad emulator | **6.95 / 0.19** / 50 % | 4.49 / 0.28 / 61 % | 3.99 / 0.40 / 72 % | 4.66 / 0.37 / 48 % | 0.15 / 0.96 / 74 % | 6.81 / 0.22 / 45 % | 4.91 / 0.57 / 83 % |
+| OSE spec good (F1) | 3.69 / 0.45 / 68 % | 2.30 / 0.53 / 69 % | 2.09 / 0.62 / 80 % | 2.42 / 0.54 / 67 % | 0.23 / 0.84 / 84 % | 2.62 / 0.52 / 62 % | 3.63 / 0.72 / 91 % |
+| OSE spec bad (F2) | **7.89 / 0.25 / 28 %** | 2.82 / 0.59 / 43 % | 2.49 / 0.67 / 38 % | 2.57 / 0.43 / 42 % | 0.11 / 0.97 / 64 % | 4.55 / 0.56 / **10 %** | 5.20 / **1.09** / 84 % |
+| OSE approx good | 5.29 / 0.33 / 41 % | 2.44 / 0.58 / 53 % | 1.02 / 0.85 / 42 % | 2.43 / 0.53 / 54 % | 0.08 / 0.97 / 62 % | 3.55 / 0.56 / 27 % | 4.49 / 0.91 / 84 % |
+| OSE approx bad | **8.28 / 0.19** / 39 % | 4.43 / 0.42 / 64 % | 3.80 / 0.50 / 59 % | 4.80 / 0.40 / 52 % | 0.12 / 0.96 / 67 % | 7.61 / 0.33 / 33 % | 4.81 / 0.79 / 79 % |
+
+Teacher iterations (strong, median [max] over cases): perfect / good-emulator problems 20–22 [100–146]; bad-emulator and
+F2-family problems 24–37 [113–438]; no case at the 1000 cap (weak: up to 914, 2 cases at the cap, OSE E2 / E2b).
+
+**Table 10.3 — Physical consistency vs the truth equations, strong constraint.** ΔE fast / cos fast / ΔFTLE, means
+(stds in tmp/results/m10v5/m10v5_tables_test.md and findings/fg_reference.md). Lower ΔE, ΔFTLE and higher cos are
+better.
+
+| setting | no DA (x_b) | L-BFGS | rollout (selected) | LG-S-local | Delta-H | SR-xkg (truth-trained) |
+|---|---|---|---|---|---|---|
+| OSSE perfect | 0.355 / 0.877 / 0.356 | **0.267 / 0.908 / 0.229** | 0.353 / 0.878 / 0.336 | 0.302 / 0.888 / 0.272 | 0.288 / 0.888 / 0.231 | 0.043 / 0.994 / 0.038 |
+| OSSE good emulator | 0.313 / 0.891 / 0.318 | **0.294 / 0.898 / 0.237** | 0.301 / 0.889 / 0.266 | 0.326 / 0.889 / 0.274 | 0.338 / 0.878 / 0.256 | 0.088 / 0.975 / 0.089 |
+| OSSE bad emulator | **0.265 / 0.909 / 0.261** | 0.362 / 0.857 / 0.307 | 0.271 / 0.904 / 0.252 | 0.315 / 0.883 / 0.280 | 0.337 / 0.874 / 0.287 | 0.158 / 0.948 / 0.159 |
+| OSE spec good (F1) | 0.293 / 0.917 / 0.251 | 0.236 / 0.913 / 0.216 | **0.227 / 0.931 / 0.195** | 0.270 / 0.911 / 0.217 | 0.257 / 0.905 / 0.210 | 0.057 / 0.977 / 0.080 |
+| OSE spec bad (F2) | **0.316 / 0.729 / 0.508** | 0.781 / 0.623 / 0.692 | 0.367 / 0.715 / 0.537 | 0.421 / 0.709 / 0.517 | 0.417 / 0.701 / 0.583 | 0.292 / 0.831 / 0.329 |
+| OSE approx good | **0.288 / 0.806 / 0.366** | 0.582 / 0.735 / 0.505 | 0.313 / 0.794 / 0.364 | 0.376 / 0.788 / 0.390 | 0.370 / 0.789 / 0.408 | 0.192 / 0.882 / 0.217 |
+| OSE approx bad | **0.300 / 0.773 / 0.370** | 0.687 / 0.686 / 0.558 | 0.323 / 0.767 / 0.376 | 0.386 / 0.752 / 0.362 | 0.448 / 0.732 / 0.455 | 0.277 / 0.861 / 0.258 |
+
+(bold: best among the methods that use no truth.)
+
+**Table 10.4 — Strong vs weak constraint, L-BFGS teacher.** IC error, forecast RMSE, ΔE fast / cos fast, median
+correction; q = χ²-tuned weak-constraint variance.
+
+| setting | IC strong → weak | fcst strong → weak | ΔE fast / cos fast strong → weak | correction strong → weak | q |
+|---|---|---|---|---|---|
+| OSSE good emulator | 4.57 → 4.58 | 7.22 → 7.25 | 0.294 / 0.898 → 0.294 / 0.900 | 4.55 → 4.45 | E1 0.001, E2 1e-4 |
+| OSSE bad emulator | 6.34 → 6.43 | 11.9 → 11.8 | 0.362 / 0.857 → 0.372 / 0.846 | 6.95 → 6.85 | E1b 0.3, E2b 0.1 |
+| OSE spec good (F1) | 4.26 → 4.16 | 6.63 → 6.65 | 0.236 / 0.913 → 0.241 / 0.918 | 3.69 → 3.48 | 0.3 |
+| OSE spec bad (F2) | **11.3 → 10.4** | 9.30 → 9.20 | **0.781 / 0.623 → 0.649 / 0.638** | 7.89 → 6.74 | 1 |
+| OSE approx good (E1, E2) | **8.24 → 7.83** | 8.34 → 8.27 | 0.582 / 0.735 → 0.568 / 0.746 | 5.29 → 4.88 | E1 0.001, E2 1 |
+| OSE approx bad (E1b, E2b) | **9.85 → 9.43** | 12.0 → 12.0 | 0.687 / 0.686 → 0.628 / 0.707 | 8.28 → 7.73 | 0.3 |
+
+**Table 10.5 — Best meta learner per architecture (Table 2 of the grid), strong.** IC / forecast RMSE / model runs per
+case (gradients; LG-S: forward runs incl. line-search trials).
+
+| setting | rollout | Delta-S | Delta-H | LG-S-local | L-BFGS |
+|---|---|---|---|---|---|
+| OSSE perfect | 5.76 / 6.15 / 0 (UR-xk) | 5.53 / 6.32 / 716 | 4.93 / 6.62 / 895 | 5.02 / 6.60 / 68 | 4.33 / 6.66 / 29 |
+| OSSE good emulator | 5.03 / 7.39 / 20 | 5.44 / 7.47 / 818 | 5.29 / 7.32 / 793 | 5.12 / 7.39 / 57 | 4.57 / 7.22 / 31 |
+| OSSE bad emulator | 5.79 / 11.8 / 20 | 6.30 / 13.5 / 937 | 6.64 / 11.8 / 657 | 6.42 / 12.5 / 62 | 6.34 / 11.9 / 38 |
+| OSE spec good (F1) | 4.00 / 6.70 / 20 (SI-xkg) | 4.69 / 6.27 / 1000 | 4.57 / 6.51 / 955 | 4.50 / 6.58 / 58 | 4.26 / 6.63 / 27 |
+| OSE spec bad (F2) | 8.66 / 9.22 / 20 | 8.42 / 9.90 / 932 | 10.3 / 9.30 / 658 | 8.96 / 9.51 / 65 | 11.3 / 9.30 / 63 |
+| OSE approx good | 6.62 / 8.21 / 20 | 6.73 / 8.61 / 823 | 7.95 / 8.40 / 726 | 7.02 / 8.34 / 64 | 8.24 / 8.34 / 54 |
+| OSE approx bad | 7.68 / 12.1 / 20 | 8.21 / 13.4 / 824 | 10.0 / 12.0 / 441 | 8.24 / 12.5 / 59 | 9.85 / 12.0 / 56 |
+
+Weak-constraint and train-split tables: tmp/results/m10v5/m10v5_tables_{test,train}.md (same layout; weak rows differ
+from strong by ≤ 0.1 except as in Table 10.4).
+
+## 3. Analysis
+
+**(i) Model error displaces the minimum of J, and strong 4D-Var attributes the displacement to x0.** In strong
+4D-Var the initial state is the only control, so every misfit caused by the model is absorbed by moving x0. The
+correction therefore grows with model error (median 4.55 good → 6.95 bad emulator; 7.89–8.28 in the OSE F2 family) and
+J is lowered further (to 19–25 % of J(x_b) vs 41–45 %), yet the IC error gains nothing (OSSE bad emulator, 50 % of cases
+improve) or is degraded (OSE F2 family, 22–29 % of cases improve; mean +20–34 %). The minimiser does not fail: it
+converges, with more iterations (median 24–37 vs 20–22) and heavier tails, to a minimum that is consistent with the
+wrong model, not with the truth. Whether some of the slow cases end in a different local minimum than the one
+reachable from the truth was not tested (§5).
+
+**(ii) The compensation is physically visible.** With the perfect and good models the converged analysis is the most
+physical state available without truth (ΔE fast 0.267 vs 0.355 for x_b, ΔFTLE 0.229 vs 0.356). With a bad model the
+compensating correction pushes x0 into states whose fast energy, fast tendency and local instability differ more from
+the truth's than the first guess does — already in OSSE with the bad emulator, where the IC error is unchanged
+(ΔE 0.265 → 0.362), and strongly in OSE F2 (ΔE 2.5 × the first guess's, cos fast 0.623 vs 0.729). The physical metrics
+are therefore not a restatement of the IC error: at equal IC error (OSSE bad emulator: L-BFGS 6.34, LG-S 6.42) the
+method with the larger correction is the less physical one (ΔE 0.362 vs 0.315). The analysis is dynamically adapted
+to the estimation model, i.e. balanced for the wrong dynamics.
+
+**(iii) IC error and forecast skill decouple under model error.** The forecast RMSE is set mainly by the estimation
+model (5.9 perfect to 13.4–13.5 bad emulators), while methods within a setting differ by < 1. In OSE F2 the teacher's
+much worse IC (11.3 vs 8.66 rollout) gives the same forecast (9.30 vs 9.22), and SR's near-truth IC (5.17) does not
+give a better forecast than UR (Table 1 of the grid: 9.4–9.8 vs 9.2–9.3): with a wrong model, the IC
+that serves the model's forecast is a model-consistent one, not the true one. A single metric (IC or forecast) cannot
+rank analyses under model error.
+
+**(iv) Weak-constraint 4D-Var is limited by the identification of Q, not by its formulation.** Where q is large (F2,
+E2: q = 1) weak 4D-Var transfers part of the misfit to η: the x0 correction shrinks (OSE F2 7.89 → 6.74), the IC error
+improves by 8 % and the physical distortion by 17 % (ΔE fast). Where q is small (E1 0.001, OSSE E2 1e-4) weak behaves as
+strong. With 2 of 6 variables observed at 5 times and B × 4, the χ² ratio is ≤ 1 already at q → 0 (OSSE E1 0.71, OSSE
+E2 0.59), i.e. the observation statistics leave no room for model error and the plateau rule picks a small q; moving
+x0 (penalised by the inflated B) remains cheaper than moving η.
+
+**(v) The meta learners mitigate the compensation by stopping early; none corrects model error.** The J-based learners
+make a third to two thirds of the teacher's correction (UR 36–65 %, LG-S 33–67 %) and stop at a higher J (UR 0.28–0.59, SI 0.40–0.85, LG-S 0.37–0.54 vs teacher
+0.19–0.45). Where converging is harmful (OSE F2 family) this partial minimisation limits the damage — rollout IC 8.66
+vs teacher 11.3, physical metrics close to the first guess — but does not improve on the first guess (8.66 vs 8.46;
+43 % of cases improve). Where converging is beneficial (perfect / good OSSE) the same early stop costs accuracy (rollout
+5.03–5.76 vs teacher 4.33–4.57). The rollout's selection criterion (forecast RMSE at cost ≤ teacher) favours exactly
+these partial corrections. Delta-S makes almost no correction (median 0.08–0.23, J(x_a)/J(x_b) 0.84–0.97): its shrunk
+teacher-forced steps trigger the stopping rule early (as in M9 §4), so its IC and physics equal the first guess's at
+400–1000 gradients per case. Delta-H converges further than the rollouts but, in OSE F2, in a direction that improves
+the IC in only 10 % of the cases. LG-S reaches near-teacher J with forward runs only (57–79 per case, independent of
+the model error) and sits between the first guess and the teacher in IC and physics.
+
+**(vi) The model error has a systematic, learnable component, which only the truth-supervised learner exploits.** SR
+improves the IC in 79–99 % of the cases in every setting (OSE F2 8.46 → 5.17, cos fast 0.729 → 0.831) while barely
+lowering J or raising it (J(x_a)/J(x_b) 1.09 in OSE F2): it learns the mapping from the first guess and the observations
+to the truth, ignoring the minimum of J. This shows that the information to correct the initial state is in the data;
+4D-Var's cost function, built on the wrong model, points elsewhere. SR needs the true initial states of its training
+cases and is not usable in a real OSE.
+
+**(vii) Answers to the pilot's questions (2026-12-10/11).** *Does "IC 0 %" mean no correction?* No: it means a large
+correction (6.95) whose beneficial and harmful parts cancel on average (E1b +0.28, E2b −0.54). *Does strong 4D-Var
+struggle with a bad model?* It needs more iterations and has heavier tails, but it lowers J more, not less: the
+difficulty is where the minimum is, not whether it is found (within the 1e-6 stopping rule). *Strong vs weak?* Not
+equivalent: weak reduces the x0 compensation by 4–8 % (IC) and 2–17 % (ΔE) in the OSE F2 family and is inactive
+elsewhere because the χ²-tuned Q is small.
+
+## 4. Conclusions
+
+1. In strong 4D-Var, model error is absorbed by the initial condition; the larger the model error, the larger and the
+   less truthful the correction — with a strongly misspecified model the converged analysis is worse than the first
+   guess in IC error (+20–34 %) and in physical consistency (ΔE fast × 2.0–2.5).
+2. Weak-constraint 4D-Var could relieve this, but with sparse observations its χ²-tuned Q is too small to matter
+   (≤ 8 % IC gain).
+3. The meta-learned solvers trained on J are fast (fixed 20 gradients, or 57–79 forward runs without adjoint for LG-S)
+   and robust in the sense of making smaller, less harmful corrections; they should be presented as regularised
+   approximate solvers, not as model-error-aware analyses.
+4. A learned analysis that corrects model error must have an objective that sees it; the truth-supervised SR shows the
+   correction is learnable, but its supervision is not available in OSE.
+
+## 5. Limitations
+
+- One training seed per learner; one realisation of the observations per case.
+- The OSE "model approximation" settings pool the F1 and F2 families (E1 with E2, E1b with E2b); their averages mix a
+  mild and a strong misspecification.
+- Forecast RMSE averages leads 1–500 (5 TU), largely past error saturation; it weakly separates analysis methods. The
+  perfect-model OSSE result (no-DA forecast 5.89 better than every DA analysis, 6.15–6.66, although the IC error
+  improves) is unexplained; a slow / fast split of the forecast error is needed.
+- Physical metrics are truth-referenced, evaluated at t0 only, and fast-subsystem only (except FTLE); the
+  time-evolving coupled metrics (C1–C4 of the v3 campaign) are not part of the v4 / v5 tables.
+- Convergence = relative J change < 1e-6; gradient norms at the analysis and a restart of L-BFGS from the truth (to
+  separate a displaced unique minimum from other local minima) were started and cancelled (2026-12-11), not run.
+- Missing baselines: L-BFGS truncated at the rollout's budget (20 gradients) or with a validated stopping point, to
+  quantify how much of the meta learners' behaviour is early stopping alone.
+- The LG-S surrogate is the family's good emulator for every model (a porting assumption, decisions.md 2026-12-08); for
+  F1 / F2 / E1b / E2b its Jacobians are not those of the estimation model.
+- q for OSSE E2 weak is on the lower edge of the grid (plateau rule).
+
+## 6. Reproducibility
+
+- Grid switch: env `M10_GRID=v5` (default v4 unchanged). Data `tmp/data_cl63v5{,_tF1,_tF2}/` (`src/cl63_gen_data.py v5
+  <TRUTH>`: regenerates the v4 recipe, asserts bit-identity, writes the x / X mask, per-model first guess
+  `cl63_<split>_seed42_bg_<model>.nc` and B `static_B_seed42_bg_<model>.json`); q `src/cl63_select.py q <TRUTH>` →
+  `tmp/results/m10v5/qtune_t{L1,F1,F2}.md`.
+- Learners `src/cl63_v4.py` (UR loss `raw_rel` under v5, `src/dameta/coupled/rollout.py`); lists
+  `src/scripts/m10v4_lists.py`; campaign `tmp/scripts/campaign/m10v5_campaign.sh` (watchdog job 94924, 2026-12-09 16:45
+  → 2026-12-10 19:24; 352 cells, 22 reports, no failure).
+- Tables `tmp/results/m10v5/m10v5_tables_{test,train}.md` (`src/cl63_v4_report.py`); per-case CSVs
+  `tmp/results/m10v5/cases/`.
+- No-DA reference and correction statistics: `tmp/scripts/v5/findings_v5.py` (job 97497) →
+  `tmp/results/m10v5/findings/{fg_reference,corrections}.md`. Teacher iteration counts from the records
+  (`J_iter`, `grad_cum`).

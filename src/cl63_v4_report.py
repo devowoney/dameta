@@ -46,12 +46,16 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "src/scripts"))
 
 from dameta.coupled.cl63 import CL63Model  # noqa: E402
-from dameta.coupled.da import TRUTH_DIRS, analysis_trajectory, setup, truth_params  # noqa: E402
+from dameta.coupled.da import GRID, TRUTH_DIRS, analysis_trajectory, setup, truth_params  # noqa: E402
 from dameta.coupled.phys import energy_terms, ftle, tendency_terms  # noqa: E402
 from m10v4_lists import INPUTS, LEARNERS, PROBLEMS  # noqa: E402
 
-RES = ROOT / os.environ.get("M10V4_RES", "tmp/results/m10v4")           # smoke: tmp/results/m10v4_smoke
-CASES = RES / "cases"
+RES = ROOT / os.environ.get("M10V4_RES", f"tmp/results/m10{GRID}")      # smoke: tmp/results/m10v4_smoke; M10_GRID=v5
+GRID_NOTE = {"v4": "", "v5": " Grid v5: obs of x and X only (5 times, R = 4); first guess = forecast of the problem's own "
+             "estimation model; static B per model (virtual full train obs); q re-tuned; UR loss J(c^K) / J(c^0) per "
+             "case."}[GRID]
+CASES = RES / os.environ.get("M10_CASES", "cases")        # preview while cells run: M10_CASES=cases_preview
+TABLE_SFX = os.environ.get("M10_TABLE_SFX", "")             # preview: _preview (tables file name)
 BLOWUP, F_LEADS, N_EVAL = 1e3, 500, 200
 TEACHER = "teacher"
 STRATS = {"SR": "reconstruction error ‖x₀ᴷ − x₀ᵗʳᵘᵉ‖²", "SI": "teacher imitation Σₖ ‖Δₖ − Δₖ_T‖² / ‖Δₖ_T‖²",
@@ -204,15 +208,25 @@ T2_COLS = [("ic", "IC"), ("fc", "fcst RMSE"), ("dE_fast", "ΔE fast"), ("cos_fas
            ("runs", "model runs / case")]
 
 
+def fmt_all(df) -> dict:
+    """Formatted metrics of the learners whose records cover every case of the setting (= the teacher's); a learner
+    with missing records (campaign still running) is left out and printed as 'running'."""
+    n_t = int((df.learner == TEACHER).sum())
+    return {lr: cell_fmt(g) for lr, g in df.groupby("learner") if len(g) == n_t}
+
+
+RUN = "running"
+
+
 def table1(df) -> list:
     head = "| input | " + " | ".join(f"{s}: {lab}" for s in STRATS for _, lab in T1_COLS) + " |"
     out = [head, "|---|" + "---|" * (len(T1_COLS) * len(STRATS))]
-    F = {lr: cell_fmt(g) for lr, g in df.groupby("learner")}
+    F = fmt_all(df)
     for x in INPUTS:
         row = [f"-{x} {INPUT_LAB[x]}"]
         for s in STRATS:
             f = F.get(f"{s}-{x}")
-            row += [f[k] for k, _ in T1_COLS] if f else ["·"] * len(T1_COLS)
+            row += [f[k] for k, _ in T1_COLS] if f else [RUN] * len(T1_COLS)
         out.append("| " + " | ".join(row) + " |")
     t = F.get(TEACHER)
     if t:
@@ -239,13 +253,13 @@ def select_rollout(sel):
 def table2(df, roll, flagged) -> list:
     out = ["| architecture | selected variant | " + " | ".join(lab for _, lab in T2_COLS) + " |",
            "|---|---|" + "---|" * len(T2_COLS)]
-    F = {lr: cell_fmt(g) for lr, g in df.groupby("learner")}
+    F = fmt_all(df)
     for arch, cands in ARCH.items():
         c = roll if arch == "rollout" else cands[0]
         f = F.get(c) if c else None
-        name = (LABEL.get(c, c) + (" †" if arch == "rollout" and flagged else "")) if c else "·"
+        name = (LABEL.get(c, c) + (" †" if arch == "rollout" and flagged else "")) if c else RUN
         out.append(f"| {arch} | {name} | " + (" | ".join(f[k] for k, _ in T2_COLS) if f else
-                                              " | ".join("·" for _ in T2_COLS)) + " |")
+                                              " | ".join(RUN for _ in T2_COLS)) + " |")
     t = F.get(TEACHER)
     if t:
         out.append("| (reference) | L-BFGS teacher | " + " | ".join(t[k] for k, _ in T2_COLS) + " |")
@@ -253,13 +267,14 @@ def table2(df, roll, flagged) -> list:
 
 
 def tables(split="test"):
-    lines = [f"# M10 grid v4 — coupled L63, M9 tables ({split} split{', first 200 train cases' if split == 'train' else ''})",
+    lines = [f"# M10 grid {GRID} — coupled L63, M9 tables ({split} split"
+             f"{', first 200 train cases' if split == 'train' else ''})",
              "", "Source: src/cl63_v4_report.py (definitions in its docstring); learners src/cl63_v4.py. Cells: mean ± std "
              "over the pooled cases (cost: median [fraction reached]). Inputs -x (x) | -xk (x, k) | -xkg (x, k, ∇J) | "
              "-xkgo (x, k, ∇J, yᵒᵇˢ); SR / SI / UR = rollout trained on reconstruction error / teacher imitation / J; "
              "Delta-S, Delta-H = supervised / hybrid delta; LG-S-local = learned local tangent-linear operators + "
              "L-BFGS. Physical consistency vs the truth with the true equations: ΔE fast, cos fast, ΔFTLE (10 steps). "
-             "Seed 0. Table-2 rollout row selected on the sel split (appendix).", ""]
+             "Seed 0. Table-2 rollout row selected on the sel split (appendix)." + GRID_NOTE, ""]
     appendix = ["## Appendix — Table-2 rollout selection on the sel split", "",
                 "Median forecast RMSE and mean model runs per case of every rollout cell; eligible = runs <= teacher.", ""]
     for sc, label, probs, cons, note in SETTINGS:
@@ -280,7 +295,7 @@ def tables(split="test"):
                          "|---|---|---|---|---|"]
             appendix += [f"| {c} | {fc:.3g} | {r:.3g} | {'yes' if e else 'no'} | "
                          f"{'**yes**' + (' †' if flagged else '') if c == roll else ''} |" for c, fc, r, e in rows] + [""]
-    f = RES / f"m10v4_tables_{split}.md"
+    f = RES / f"m10{GRID}_tables_{split}{TABLE_SFX}.md"
     f.write_text("\n".join(lines + appendix) + "\n")
     print(f"-> {f.relative_to(ROOT)}")
 

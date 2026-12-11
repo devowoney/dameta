@@ -16,7 +16,7 @@ M8 command lists (branch m8-classic-4dv): classical 4D-Var on the model rectangl
     --weak-only (rect / rect_smoke): weak lines only (rerun after a Q re-tune)
     --suffix _o40 (rect / rect_smoke / rect_binfl / qtune / qtune_extra): data dirs <ddir>_o40 (src/make_obs_gap.py, obs every 40 steps), results
     tmp/results/m8r/<sub>_o40, lists m8r_<sub>_o40_<j>.txt (pilot 2026-11-30: obs-gap test, everything else same)
-Lines run from the project root with src/scripts/sb_parallel.sh; logs in tmp/logs/m8/.
+Lines run from the project root with tmp/scripts/sb_parallel.sh; logs in tmp/logs/m8/.
 
 M8-R (pilot 2026-11-26): per truth (STAGES) one SHARED first guess / static B = the truth model's lagged forecast
 (background=<truth>), Q = q_m I with q_m chi2-tuned per (truth, model) (src/select_q.py -> <data>/q_chi2_seed42.json),

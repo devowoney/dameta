@@ -21,6 +21,8 @@ Learners (--learner):
 Every learner is trained once (seed 0) on the train split and scored on test (200), sel (200, Table-2 selection only)
 and the first 200 train cases. Input standardisation = train first-guess statistics. No truth at inference.
 Records tmp/results/m10v4/<truth>/<model>_<constraint>_<learner>_<split>.nc; checkpoints tmp/meta/m10v4/<truth>/.
+Grid v5 (env M10_GRID=v5, pilot 2026-12-09): data GRID_DIRS["v5"] (obs x, X; per-model first guess and B; q re-tuned),
+UR loss J(c^K) / J(c^0) per case; outputs tmp/results/m10v5/, tmp/meta/m10v5/.
 """
 
 import argparse
@@ -38,7 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from dameta.coupled.cl63 import VARS  # noqa: E402
-from dameta.coupled.da import TRUTH_DIRS, build_step, run_fourdvar_d, setup, subset  # noqa: E402
+from dameta.coupled.da import GRID, TRUTH_DIRS, build_step, run_fourdvar_d, setup, subset  # noqa: E402
 from dameta.coupled.rollout import RollConfig, Rollout, control_stats, run_rollout  # noqa: E402
 from dameta.meta.learned_gradient import (LearnedGradient, LGConfig, build_lg, collect_sampled_pairs,  # noqa: E402
                                           run_learned_gradient)
@@ -50,7 +52,7 @@ from dameta.meta.meta_b_free import FreeDeltaConfig, train_free_delta  # noqa: E
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("cl63_v4")
 SURROGATE = {"f1": "e1", "e1": "e1", "e1b": "e1", "f2": "e2", "e2": "e2", "e2b": "e2"}
-LOSS = {"SR": "state", "SI": "teacher_iter", "UR": "raw"}
+LOSS = {"SR": "state", "SI": "teacher_iter", "UR": "raw" if GRID == "v4" else "raw_rel"}   # v5: UR J(c^K)/J(c^0)
 N_TRAIN, N_VAL, N_EVAL, MAX_ITER, TOL = None, 200, 200, 1000, 1e-6
 
 
@@ -64,7 +66,7 @@ class Budget:
         self.roll_epochs, self.ds_epochs, self.dh_epochs, self.dh_iters = (1, 1, 1, 3) if smoke else (30, 30, 10, 20)
         self.lg_epochs, self.lg_samples = (1, 4) if smoke else (50, 64)
         sfx = "_smoke" if smoke else ""
-        self.res, self.meta = ROOT / f"tmp/results/m10v4{sfx}", ROOT / f"tmp/meta/m10v4{sfx}"
+        self.res, self.meta = ROOT / f"tmp/results/m10{GRID}{sfx}", ROOT / f"tmp/meta/m10{GRID}{sfx}"
 
 
 def prob(a, split, n):
