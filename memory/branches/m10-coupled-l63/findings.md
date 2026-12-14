@@ -388,3 +388,64 @@ Weak-constraint and train-split rows: tmp/results/m10v5/m10v5_tables_{test,train
 - Outputs: `tmp/results/m10v5/badness.md`, `tmp/results/m10v5/badness/*.csv`,
   `tmp/results/m10v5/m10v5_tables_{test,train}.md`; the previous tables and per-case CSVs are kept as
   `m10v5_tables_{test,train}_pre1211.md` and `cases_pre1211/` (old columns verified bit-identical, 66 files).
+
+## 8. Grid v5 extensions: trajectory loss, Delta-H memory, Adam, wall-clock cost, model-error tables [2026-12-14]
+
+### 8.1 What was added (decisions.md 2026-12-11 .. 12-13)
+
+- **ST** (rollout, = SR with a trajectory loss): truth state error at t0 and the 4 later obs times (all 6 variables,
+  normalised by the train first-guess std), inputs x / xk / xkg / xkgo, same net / K = 20 / budget / selection as SR.
+- **Delta-H-xkgm**: Delta-H-xkgo inputs + the learner's own 10 most recent L-BFGS (s, y) pairs, L-BFGS two-loop
+  base direction, first iteration = one strong-Wolfe L-BFGS step (M9 UO-E law). xkmo inputs and Delta-S were dropped
+  from the grid (archived tmp/archive/m10v5_drop1211/).
+- **Adam** replaces Adagrad as the second first-order reference (step size per problem on 100 val cases).
+- **Wall-clock cost**: controlled timing run (one case at a time, 1 thread, 8 workers per exclusive node; load check
+  ratio 0.96–1.04 against a lone process, J identical), 616 tasks, all 22 problems.
+- **Tables**: model-error tables (every rollout input, no selection; pooled OSSE / OSE; strong / weak) and per-truth
+  case tables (OSSE truth F1: F1 / E1 / E1b; OSE truth L1: F1 / F2) with time per case. Figures: optimisation curves
+  against model runs and against wall-clock time (J / J*_T or raw J, IC error, a6 share).
+
+### 8.2 Results (test split; mean ± std over cases)
+
+1. **ST gives the lower forecast, SR the lower IC error.** With the Table-2 rule (sel-split best input), ST's forecast
+   RMSE is below SR's in all 13 settings (OSSE perfect 6.12 vs 6.32; OSSE bad emu S 11.8 vs 13.0; OSE spec bad S
+   9.31 vs 9.52), and below or within 0.1 of L-BFGS in all 13. ST's IC error stays at the no-DA level (OSSE
+   perfect 5.76, no DA 5.85; OSE spec bad 8.44 vs 8.46), whereas SR's is the lowest of all methods (1.94–5.31).
+   The forecast differences (≤ 1.2) are well below the case spread (std 2.3–3.3).
+2. **The memory input brings Delta-H close to L-BFGS in IC error, but not in cost.** Delta-H-xkgm reaches L-BFGS's
+   IC error (OSSE perfect 4.38 vs 4.33; OSE spec good S 4.27 vs 4.26) and its a6 share (0.398 vs 0.399), with
+   36–345 model runs per case against 236–955 for -xkgo; L-BFGS needs 27–111, i.e. xkgm costs 1.1–4.6× L-BFGS.
+3. **Wall clock.** One gradient costs ~0.2 s with the physical models and ~0.04 s with the MLP emulators. L-BFGS per
+   case: OSSE F1 | F1 10.3 ± 6.7 s (27.7 runs), F1 | E1 2.3 s, F1 | E1b 2.7 s; OSE L1 | F2 23.3 ± 24.1 s (62.6 runs).
+   Rollout learners with the gradient input (20 runs): 4.0 s (physical) / 0.80 s (emulator), almost constant over
+   cases; without it 1–2 ms. The learners' time advantage is the fixed K = 20 against L-BFGS's 27–63 mean runs.
+4. **Imbalance (a6 share) belongs to the minimiser of J, not to L-BFGS.** L-BFGS's a6 share is 0.27–0.40 in every
+   setting (no DA 0.03–0.13). Along the iterations (OSSE F1 | F1 strong, median) it rises as J falls for every
+   optimiser: L-BFGS 0.28 at J*, Adam 0.26 at J / J* = 1.0001, GD 0.15 and still rising at J / J* = 1.21 (400
+   runs). The learners' lower shares (0.04–0.36) go with stopping above J*. Reading: CLV-6 decays at −14.5 / TU
+   (e-folding ~7 steps), so only the t0 observation (x, X, σ_o = 2) and the static B constrain it; J is almost flat
+   along it. J is not wrong (it is the textbook cost in the perfect-model OSSE), but it contains no balance term.
+5. **Strong ≈ weak by construction of Q.** L-BFGS IC error strong vs weak: OSSE good emu 4.57 vs 4.58, bad emu
+   6.34 vs 6.43; OSE spec bad 11.3 vs 10.4. The χ² ratio r(q) = median 2 J_min / p (p = 10) is already 0.53–0.98
+   at q → 0 for the OSSE emulators (B × 4 absorbs the misfit), so the plateau rule returns the largest q at which
+   the fit does not change (OSSE E1 0.001, E2 1e-4, E1b 0.3, E2b 0.1), i.e. η stays near 0. x-only observation
+   adds unobserved η components (y, z, Y, Z) that the data do not constrain.
+
+### 8.3 Open
+
+- No DA beats every DA method in forecast in the perfect-model OSSE (5.89 vs 6.12–7.36; F1 only: 5.59 vs 6.45)
+  — not explained (§Summary).
+- Weak constraint with a Q that lets η act (q above the χ² plateau, oracle Q from the true model error, longer
+  window, denser obs, B × 1): design discussed 2026-12-14, not run.
+- Time-axis figures share one linear J range; the OSSE panels are squeezed (log J or per-group range to decide).
+
+### 8.4 Reproducibility
+
+- Code: `src/cl63_v4.py` (ST, DH-xkgm, timing mode), `src/scripts/m10v4_lists.py` (stages), `src/cl63_select.py`
+  (`lr5`: GD / Adam step size), `src/dameta/coupled/{da,rollout}.py`, `src/dameta/meta/{meta_b_direct,
+  learned_gradient}.py` (per-iterate wall clock); `src/cl63_v5_summary.py`, `src/cl63_v5_model_error.py`,
+  `src/cl63_v5_case_tables.py` (tables from records, nothing recomputed); `src/fig_m10v5_curves.py`,
+  `src/fig_m10v5_time.py` (figures).
+- Outputs: `tmp/results/m10v5/{m10v5_tables_test, m10v5_summary_test, m10v5_model_error_test{,_F1},
+  m10v5_case_tables_test_strong, lrtune}.md`, timing records `tmp/results/m10v5/timing/`, figures
+  `tmp/figs/m10v5_{curves,time}/`.

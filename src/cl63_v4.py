@@ -8,8 +8,14 @@ grid-v4 cell overrides (src/dameta/meta/m9_grid.py), on the coupled problem (cou
 
 Learners (--learner):
     <S>-<input>  rollout (coupled.rollout, K = 20, 2 x 64 SiLU + emb(k), 30 epochs, batch 100, best epoch on 200 val):
-                 S = SR (state loss, truth of the train cases) | SI (teacher imitation of the L-BFGS updates) | UR (raw J);
+                 S = SR (state loss, truth of the train cases) | ST (SR modified, pilot 2026-12-11: sum over the IC
+                 and every observation time of the truth state error of the estimation-model trajectory) | SI (teacher imitation of the L-BFGS updates) | UR (raw J);
                  input = x | xk | xkg | xkgo (obs y + mask)
+    DH-xkgm      Delta-H with memory (pilot 2026-12-11) = M9 UO-E law on the shared MLP (HistMLPNet): input (x, g, b, the
+                 10 most recent own L-BFGS (s, y) pairs, k), b = L-BFGS two-loop direction of that memory (untrained =
+                 fixed-step L-BFGS), iteration 0 = one strong-Wolfe L-BFGS step; Delta-H-xkgo training recipe
+                 (10 epochs x 20-iteration episodes, perf loss only, q90 J(x^10) selection); inference backtrack.
+                 Delta-S (DS-xkgo) is no longer in the grid (pilot 2026-12-11; code kept)
     DS-xkgo      Delta-S = SO-D: meta_b_direct.DirectDelta (2 x 64, obs y + mask + t/L), teacher pairs, logmean loss and
                  selection, 30 epochs, batch 64; inference backtrack safeguard, up to 1000 iterations
     DH-xkgo      Delta-H: the same network, inner chain K = 10, perf loss only (w_align 0, lambda_reg 0), 10 epochs x
@@ -52,7 +58,8 @@ from dameta.meta.meta_b_free import FreeDeltaConfig, train_free_delta  # noqa: E
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("cl63_v4")
 SURROGATE = {"f1": "e1", "e1": "e1", "e1b": "e1", "f2": "e2", "e2": "e2", "e2b": "e2"}
-LOSS = {"SR": "state", "SI": "teacher_iter", "UR": "raw" if GRID == "v4" else "raw_rel"}   # v5: UR J(c^K)/J(c^0)
+LOSS = {"SR": "state", "ST": "state_traj", "SI": "teacher_iter", "UR": "raw" if GRID == "v4" else "raw_rel"}   # v5: UR J(c^K)/J(c^0)
+MEM = 10                                                  # DH-xkgm: own L-BFGS (s, y) pairs (M9 UO-E)
 N_TRAIN, N_VAL, N_EVAL, MAX_ITER, TOL = None, 200, 200, 1000, 1e-6
 
 
@@ -131,6 +138,9 @@ def train(a, B, tr, va):
         lrn = Rollout(cfg, nx, d, cm, cs, n_obs=n_obs)
         if s == "SR":
             yt, yv = tr["x_true"][:, 0], va["x_true"][:, 0]
+        elif s == "ST":                                   # truth at the IC and every observation time
+            to = tr["cost"].t_obs
+            yt, yv = tr["x_true"][:, to], va["x_true"][:, to]
         elif s == "SI":
             pt, pv = get_pairs(a, B, "train", tr), get_pairs(a, B, "val", va)
             yt = teacher_updates(pt, tr["x0_b"].shape[0], d, cfg.K)
@@ -141,7 +151,7 @@ def train(a, B, tr, va):
             yt = yv = None
         hist = lrn.fit(lambda idx: subset(tr, idx), c0(tr), yt, va["cost"], c0(va), yv, log=lg_)
         return "roll", lrn, {"train_history": hist, "train_s": time.perf_counter() - t0}
-    if lr in ("DS-xkgo", "DH-xkgo"):
+    if lr in ("DS-xkgo", "DH-xkgo", "DH-xkgm"):
         pt = get_pairs(a, B, "train", tr)
         if lr == "DS-xkgo":                                   # SO-D (_DE64 + obs_input, obs_feat y)
             dcfg = DirectConfig(hidden=64, n_layers=2, batch_size=64, train_loss="logmean", select="logmean",
@@ -152,7 +162,11 @@ def train(a, B, tr, va):
             log.info("direct-delta teacher pairs: train %d, val %d", len(ptp["k"]), len(pvp["k"]))
             hist = lrn.fit(ptp, pvp, log=lg_)
         else:                                                 # DH-xkgo (_DF64, w_align 0, K 10, lambda_reg 0)
-            ncfg = DirectConfig(hidden=64, n_layers=2, emb_dim=8, log_k=True, K=10, seed=0, obs_input=True)
+            if lr == "DH-xkgm":                               # M9 UO-E law: own (s, y) memory, L-BFGS base, teacher 1st step
+                ncfg = DirectConfig(hidden=64, n_layers=2, emb_dim=8, log_k=True, seed=0, hist_m=MEM, base="lbfgs",
+                                    first_step="teacher", hist_arch="mlp")
+            else:
+                ncfg = DirectConfig(hidden=64, n_layers=2, emb_dim=8, log_k=True, K=10, seed=0, obs_input=True)
             lrn = build_direct(d, ncfg, cm, cs, n_obs=n_obs, nx=nx)
             lrn.init_magnitude(lrn.prepare_pairs(pt, tr["cost"]))
             fcfg = FreeDeltaConfig(w_perf_delta=2.5, w_align=0.0, lambda_reg=0.0, meta_lr=1e-3, grad_clip_norm=1.0,
@@ -224,6 +238,115 @@ def cell(a, B):
                  float(ds.n_fwd_evals.mean()), ds.attrs["wall_s"], f.relative_to(ROOT))
 
 
+def iters(a, B):
+    """Iterate records (pilot 2026-12-11, IC error vs J / J*_T figure): reload every trained learner of the problem (and
+    the teacher), rerun the deterministic test inference and store x0 iterates + J iterates + cost counters ->
+    <res>/iters/<truth>/<model>_<constraint>_<learner>_test.nc (cell records unchanged)."""
+    sys.path.insert(0, str(ROOT / "src" / "scripts"))
+    from m10v4_lists import LEARNERS, MEMORY, ST
+    P = prob(a, "test", B.n_eval)
+    nx = P["x0_b"].shape[1]
+    for lr in ["teacher"] + [x for x in LEARNERS + ST + MEMORY if x != "teacher"]:
+        f = B.res / "iters" / a.truth / f"{a.model}_{a.constraint}_{lr}_test.nc"
+        if f.exists():
+            continue
+        if lr == "teacher":
+            kind, lrn = "teacher", None
+        else:
+            ck = B.meta / a.truth / f"{a.model}_{a.constraint}_{lr}.pt"
+            if not ck.exists():
+                log.info("no checkpoint %s", ck)
+                continue
+            blob = torch.load(ck, weights_only=False)
+            kind, lrn = blob["kind"], load(blob["kind"], blob["sd"])
+        res = infer(kind, lrn, P, B)
+        X = np.asarray(res["x0_iter"]) if "x0_iter" in res else np.asarray(res["c_iter"])[:, :, :nx]
+        ds = record(res, P, {"learner": lr, "split": "test", "kind": kind})
+        L = ds.sizes["k"]
+        X = np.concatenate([X, np.repeat(X[:, -1:], max(0, L - X.shape[1]), 1)], 1)[:, :L]
+        ds["x0_iter"] = (("ic", "k", "var"), X)
+        ds["x0_true"] = (("ic", "var"), P["x_true"][:, 0].numpy())
+        f.parent.mkdir(parents=True, exist_ok=True)
+        ds.to_netcdf(f)
+        jf = ds.J_iter.values[:, -1]
+        log.info("iters %s | k %d | median J %.3f -> %s", lr, L, float(np.nanmedian(jf)), f.relative_to(ROOT))
+
+
+def timing(a, B):
+    """Controlled timing run (pilot 2026-12-13, x-axis = wall-clock time): every method of the problem on the test
+    cases ONE CASE AT A TIME, 1 thread, after one discarded warm-up case; per-iterate wall clock t_iter (s since the
+    start of the case's optimisation, time at which iterate k exists; network evaluations, line searches and memory
+    updates included, rollout diagnostics off) + J / x0 iterates and model-run counters of the same run ->
+    <res>/timing/<truth>/<model>_<constraint>_<learner>_test.nc. Methods: L-BFGS teacher, GD, Adam (step sizes of
+    <truth dir>/opt_lr_seed42.json) and every trained learner."""
+    import socket
+    sys.path.insert(0, str(ROOT / "src" / "scripts"))
+    from m10v4_lists import LEARNERS, MEMORY, ST
+    torch.set_num_threads(1)
+    P = prob(a, "test", B.n_eval)
+    nx = P["x0_b"].shape[1]
+    picks = json.loads((TRUTH_DIRS[a.truth] / "opt_lr_seed42.json").read_text())
+    methods = ["teacher", "gd", "adam"] + [x for x in LEARNERS + ST + MEMORY if x != "teacher"]
+    if a.learners:
+        methods = [x for x in methods if x in a.learners.split(",")]
+    n_all = min(a.n_cases, P["x0_b"].shape[0])
+    lo, hi = (int(x) for x in a.cases.split(":")) if a.cases else (0, n_all)
+    for lr in methods:
+        part = f"_c{lo}-{hi}" if (lo, hi) != (0, n_all) else ""             # case range -> part file
+        f = B.res / a.timing_dir / a.truth / f"{a.model}_{a.constraint}_{lr}_test{part}.nc"
+        if f.exists():
+            continue
+        kind, lrn, step = lr, None, None
+        if lr in ("gd", "adam"):
+            step = float(picks[lr][f"{a.model}/{a.constraint}"])
+        elif lr != "teacher":
+            ck = B.meta / a.truth / f"{a.model}_{a.constraint}_{lr}.pt"
+            if not ck.exists():
+                log.info("no checkpoint %s", ck)
+                continue
+            blob = torch.load(ck, weights_only=False)
+            kind, lrn = blob["kind"], load(blob["kind"], blob["sd"])
+
+        def one(i):
+            cost, x0b, xt0 = subset(P, [i]), P["x0_b"][[i]], P["x_true"][[i], 0]
+            if kind == "teacher":
+                return run_fourdvar_d(cost, "lbfgs_wolfe", 1.0, B.max_iter, TOL)
+            if kind in ("gd", "adam"):
+                return run_fourdvar_d(cost, kind, step, B.max_iter, TOL)
+            if kind == "roll":
+                return run_rollout(cost, lrn, xt0, None, diag=False)
+            if kind == "direct":
+                return run_direct(cost, x0b, lrn, max_iter=B.max_iter, tol=TOL, safeguard="backtrack")
+            return run_learned_gradient(cost, x0b, lrn, "lbfgs_wolfe", 1.0, B.max_iter, TOL, diag_exact=False)
+
+        one(lo)                                                  # warm-up (discarded)
+        rows = []
+        for i in range(lo, hi):
+            r = one(i)
+            X = np.asarray(r["x0_iter"]) if "x0_iter" in r else np.asarray(r["c_iter"])[:, :, :nx]
+            t = np.asarray(r["t_iter"], float)
+            run = np.asarray(r.get("grad_cum", np.zeros((1, len(t)))), float) * 2 \
+                + np.asarray(r.get("fwd_cum", np.zeros((1, len(t)))), float)
+            L = int(np.nonzero(np.diff(t) > 0)[0].max()) + 2 if (np.diff(t) > 0).any() else 1   # last stored iterate
+            rows.append((np.asarray(r["J_iter"])[0, :L], X[0, :L], t[:L], run[0, :L]))
+        Lm = max(len(x[0]) for x in rows)
+        padl = lambda v: np.concatenate([v, np.repeat(v[-1:], Lm - len(v), 0)], 0)
+        ds = xr.Dataset({"J_iter": (("ic", "k"), np.stack([padl(x[0]) for x in rows])),
+                         "x0_iter": (("ic", "k", "var"), np.stack([padl(x[1]) for x in rows])),
+                         "t_iter": (("ic", "k"), np.stack([padl(x[2]) for x in rows])),
+                         "runs_cum": (("ic", "k"), np.stack([padl(x[3]) for x in rows])),
+                         "x0_true": (("ic", "var"), P["x_true"][lo:hi, 0].numpy())},
+                        coords={"ic": P["ds"].ic.values[lo:hi], "k": np.arange(Lm), "var": VARS},
+                        attrs={"learner": lr, "kind": kind, "split": "test", "host": socket.gethostname(),
+                               "threads": torch.get_num_threads(), "step": -1.0 if step is None else step,
+                               "protocol": "one case at a time, 1 thread, warm-up case discarded"})
+        f.parent.mkdir(parents=True, exist_ok=True)
+        ds.to_netcdf(f)
+        tf = ds.t_iter.values[:, -1]
+        log.info("timing %s | cases %d:%d | median time %.3fs | median J %.3f -> %s", lr, lo, hi, float(np.median(tf)),
+                 float(np.nanmedian(ds.J_iter.values[:, -1])), f.relative_to(ROOT))
+
+
 def pairs(a, B):
     for split, n in (("train", B.n_train), ("val", B.n_val)):
         P = prob(a, split, n)
@@ -234,17 +357,21 @@ def pairs(a, B):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["pairs", "cell"])
+    ap.add_argument("mode", choices=["pairs", "cell", "iters", "timing"])
     ap.add_argument("--truth", required=True, choices=list(TRUTH_DIRS))
     ap.add_argument("--model", required=True)
     ap.add_argument("--constraint", default="strong")
     ap.add_argument("--learner", default="teacher")
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--n_cases", type=int, default=200)               # timing mode
+    ap.add_argument("--learners", default="")                         # timing mode: comma list (default all)
+    ap.add_argument("--timing_dir", default="timing")
+    ap.add_argument("--cases", default="")                            # timing mode: case range "a:b" -> part file                 # timing mode: output folder under <res>
     a = ap.parse_args()
     torch.set_default_dtype(torch.float64)
     torch.manual_seed(0)
     B = Budget(a.smoke)
-    {"pairs": pairs, "cell": cell}[a.mode](a, B)
+    {"pairs": pairs, "cell": cell, "iters": iters, "timing": timing}[a.mode](a, B)
 
 
 if __name__ == "__main__":

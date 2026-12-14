@@ -6,6 +6,9 @@ unroll) with a generic state dimension nx:
     Delta_m = step_scale * ctrl_std * U_theta(c_std^m, g_std^m, emb(m)),  g^m = grad J(c^m)  (input (x, k, grad J))
     U_theta = FreeUpdateNet (2 x 64 SiLU + emb(k), zero-initialised head, output bound 5), K = 20 fixed steps.
     SR loss (state): mean_cases mean_v ((x0^K - x0_true) / std)^2        (truth of the train cases; x0 block only)
+    ST loss (state_traj, pilot 2026-12-11, SR modified): mean_cases sum_{t in t_obs} mean_v ((x^K(t) - x_true(t)) / std)^2,
+                     t_obs = IC (t = 0) and every observation time; x^K(t) = estimation-model window trajectory from c^K
+                     (eta included if weak). Distance to the TRUTH state, not the cost J (no observation misfit)
     UR loss (raw):   mean_cases J(c^K)        (grid v5, raw_rel: mean_cases J(c^K) / J(c^0), c^0 = first guess)
     SI loss (teacher_iter, grid v4): mean_cases sum_k |Delta_k - Delta_T^k|^2 / sum_k |Delta_T^k|^2 over the teacher's
                      active iterations k < K (Delta_k = the free-running rollout's own update, Delta_T^k = k-th update
@@ -24,6 +27,7 @@ import numpy as np
 import torch
 
 from ..meta.networks import FreeUpdateNet
+from ..da.cost import window_trajectory
 from .da import CostD
 
 TINY = torch.finfo(torch.float64).tiny
@@ -31,7 +35,7 @@ TINY = torch.finfo(torch.float64).tiny
 
 @dataclass
 class RollConfig:
-    loss: str = "state"          # state (SR) | raw (UR) | raw_rel (UR grid v5: J(c^K) / J(c^0) per case) | teacher_iter (SI)
+    loss: str = "state"          # state (SR) | state_traj (ST) | raw (UR) | raw_rel (UR grid v5: J(c^K) / J(c^0) per case) | teacher_iter (SI)
     use_grad: bool = True
     use_k: bool = True
     obs_input: bool = False
@@ -93,6 +97,7 @@ class Rollout:
     def unroll(self, cost: CostD, c0: torch.Tensor, diag: bool = False) -> dict:
         obs = obs_features(cost, self.ctrl_mean, self.ctrl_std) if self.cfg.obs_input else None
         c, cs, cg, js, gs = c0, [c0.detach()], [c0], [], []
+        t0, ts = time.perf_counter(), [0.0]                     # wall-clock (s) at which iterate m exists
         for m in range(self.cfg.K):
             g = None
             if self.cfg.use_grad:
@@ -104,7 +109,8 @@ class Rollout:
             c = c - self.cfg.step_scale * self.ctrl_std * out
             cs.append(c.detach())
             cg.append(c)
-        return {"c": c, "cs": cs, "c_graph": cg, "J_grad": js, "g": gs}
+            ts.append(time.perf_counter() - t0)
+        return {"c": c, "cs": cs, "c_graph": cg, "J_grad": js, "g": gs, "t": ts}
 
     def loss(self, cost: CostD, c0: torch.Tensor, x0_true=None) -> torch.Tensor:
         r = self.unroll(cost, c0)
@@ -121,6 +127,11 @@ class Rollout:
         if self.cfg.loss == "state":
             sd = self.ctrl_std[:self.nx]
             return ((r["c"][:, :self.nx] - x0_true) / sd).pow(2).mean(1).mean()
+        if self.cfg.loss == "state_traj":                      # ST: x0_true = truth at t_obs [n, n_obs, nx] (t_obs[0] = 0)
+            parts = cost.unpack(r["c"])                         # (x0,) strong | (x0, eta) weak
+            traj = window_trajectory(cost.step, parts[0], cost.cfg, parts[1] if cost.weak else None)[:, cost.t_obs]
+            sd = self.ctrl_std[:self.nx]
+            return ((traj - x0_true) / sd).pow(2).mean(2).sum(1).mean()
         jk = cost(*cost.unpack(r["c"]))
         if self.cfg.loss == "raw_rel":                         # UR grid v5: per-case J(c^K) / J(c^0) (first guess)
             with torch.no_grad():
@@ -178,14 +189,24 @@ class Rollout:
         return r
 
 
-def run_rollout(cost: CostD, learner: Rollout, x_true0: torch.Tensor, truth_cost: CostD) -> dict:
-    """Frozen K-step inference. Record compatible with run_fourdvar_d + direction diagnostics (reporting only)."""
+def run_rollout(cost: CostD, learner: Rollout, x_true0: torch.Tensor, truth_cost: CostD, diag: bool = True) -> dict:
+    """Frozen K-step inference. Record compatible with run_fourdvar_d + direction diagnostics (reporting only).
+    diag=False (timing runs): no diagnostic gradients inside the unroll, no direction diagnostics; t_iter = wall-clock
+    at which iterate m exists."""
     n, nx = cost.x0_b.shape
     eta0 = torch.zeros(n, cost.cfg.n_obs - 1, nx) if cost.weak else None
     c0 = cost.pack(cost.x0_b.clone(), eta0)
     t0 = time.perf_counter()
-    r = learner.unroll(cost, c0, diag=True)
+    r = learner.unroll(cost, c0, diag=diag)
     wall = time.perf_counter() - t0
+    if not diag:
+        with torch.no_grad():
+            cs = torch.stack(r["cs"], 1)
+            j = torch.stack([cost(*cost.unpack(cs[:, m])) for m in range(cs.shape[1])], 1)
+        K, ug = cs.shape[1] - 1, int(learner.cfg.use_grad)
+        return {"c_iter": cs.numpy(), "J_iter": j.numpy(), "n_grad_evals": np.full(n, K * ug),
+                "grad_cum": np.tile(np.arange(K + 1) * ug, (n, 1)), "n_fwd_evals": np.zeros(n, dtype=np.int64),
+                "control_final": cs[:, -1].numpy(), "wall_s": wall, "n_steps": K, "t_iter": np.array(r["t"])}
     with torch.no_grad():
         cs = torch.stack(r["cs"], 1)                                                  # [n, K + 1, d]
         j = torch.stack([cost(*cost.unpack(cs[:, m])) for m in range(cs.shape[1])], 1)

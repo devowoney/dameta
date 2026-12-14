@@ -5,8 +5,8 @@ the problems of the setting.
 
 TABLE 1 — rollout learner (K = 20 unrolled, 2 x 64 MLP): rows = input (-x / -xk / -xkg / -xkgo), column groups =
 training strategy (SR reconstruction | SI teacher imitation | UR minimise J).
-TABLE 2 — architecture: rollout (best of the 12 Table-1 cells, selected on the sel split) | Delta-S-xkgo |
-Delta-H-xkgo | LG-S-local, + the L-BFGS teacher.
+TABLE 2 — architecture: rollout (best of the Table-1 cells, selected on the sel split) | Delta-H-xkgo | LG-S-local,
++ the L-BFGS teacher (Delta-S removed, pilot 2026-12-11). TABLE 3 — Delta-H-xkgo vs Delta-H-xkgm (own L-BFGS memory).
 
 Metrics per case (then pooled over the cases of the setting; mean ± std, cost: median [fraction reached]):
     IC        |x0_a - x_true(0)|_2 (6 variables)
@@ -60,7 +60,7 @@ sys.path.insert(0, str(ROOT / "src/scripts"))
 from dameta.coupled.cl63 import CL63Model  # noqa: E402
 from dameta.coupled.da import GRID, TRUTH_DIRS, analysis_trajectory, setup, truth_params  # noqa: E402
 from dameta.coupled.phys import Cloud, energy_terms, ftle, lyapunov_bases, shock, split3, tendency_terms  # noqa: E402
-from m10v4_lists import INPUTS, LEARNERS, PROBLEMS  # noqa: E402
+from m10v4_lists import INPUTS, LEARNERS, MEMORY, PROBLEMS, ST  # noqa: E402
 
 RES = ROOT / os.environ.get("M10V4_RES", f"tmp/results/m10{GRID}")      # smoke: tmp/results/m10v4_smoke; M10_GRID=v5
 GRID_NOTE = {"v4": "", "v5": " Grid v5: obs of x and X only (5 times, R = 4); first guess = forecast of the problem's own "
@@ -70,12 +70,14 @@ CASES = RES / os.environ.get("M10_CASES", "cases")        # preview while cells 
 TABLE_SFX = os.environ.get("M10_TABLE_SFX", "")             # preview: _preview (tables file name)
 BLOWUP, F_LEADS, N_EVAL = 1e3, 500, 200
 TEACHER = "teacher"
-STRATS = {"SR": "reconstruction error ‖x₀ᴷ − x₀ᵗʳᵘᵉ‖²", "SI": "teacher imitation Σₖ ‖Δₖ − Δₖ_T‖² / ‖Δₖ_T‖²",
+STRATS = {"SR": "reconstruction error ‖x₀ᴷ − x₀ᵗʳᵘᵉ‖²",
+          "ST": "truth trajectory error Σ_{t ∈ {0} ∪ t_obs} ‖x^K(t) − x^true(t)‖²", "SI": "teacher imitation Σₖ ‖Δₖ − Δₖ_T‖² / ‖Δₖ_T‖²",
           "UR": "minimise J(x₀ᴷ)"}
 INPUT_LAB = {"x": "(x)", "xk": "(x, k)", "xkg": "(x, k, ∇J)", "xkgo": "(x, k, ∇J, yᵒᵇˢ)"}
-ARCH = {"rollout": [f"{s}-{x}" for s in STRATS for x in INPUTS], "delta supervised (Delta-S)": ["DS-xkgo"],
+MEM_ROWS = ["DH-xkgo", "DH-xkgm"]      # Table 3: Delta-H without / with its own L-BFGS memory (pilot 2026-12-11)
+ARCH = {"rollout": [f"{s}-{x}" for s in STRATS for x in INPUTS],      # Delta-S removed (pilot 2026-12-11)
         "delta hybrid (Delta-H)": ["DH-xkgo"], "local gradient estimation (LG-S)": ["LG-L"]}
-LABEL = {"DS-xkgo": "Delta-S-xkgo", "DH-xkgo": "Delta-H-xkgo", "LG-L": "LG-S-local", TEACHER: "L-BFGS teacher"}
+LABEL = {"DH-xkgm": "Delta-H-xkgm", "DH-xkgo": "Delta-H-xkgo", "LG-L": "LG-S-local", TEACHER: "L-BFGS teacher"}
 SETTINGS = [("OSSE", "perfect model", [("F1", "f1"), ("F2", "f2")], ("strong",),
              "analysis model = truth model (F1 | F1 truth, F2 | F2 truth)"),
             ("OSSE", "model approximation — good emulator", [("F1", "e1"), ("F2", "e2")], ("strong", "weak"),
@@ -201,7 +203,7 @@ def cases(truth, model, con, splits=("test", "sel", "train")):
                 "dE_fast": np.abs(Qa["E_f"] - Qt["E_f"]) / sd["E_f"],
                 "cos_fast": (fa * ft).sum(1) / (np.linalg.norm(fa, axis=1) * np.linalg.norm(ft, axis=1) + 1e-300),
                 "dftle": np.abs(Qa["ftle"] - Qt["ftle"]) / sd["ftle"], "cost": nan, "runs": nan}))
-        for lr in LEARNERS:
+        for lr in LEARNERS + ST + MEMORY:
             f = rec_path(truth, model, con, lr, split)
             if not f.exists():
                 continue
@@ -303,6 +305,16 @@ def table1(df) -> list:
     return out
 
 
+def table3(df, cols=T2_COLS) -> list:
+    """Delta-H without (xkgo) / with (xkgm: M9 UO-E law, own L-BFGS memory + L-BFGS base) memory."""
+    out = ["| learner | " + " | ".join(lab for _, lab in cols) + " |", "|---|" + "---|" * len(cols)]
+    F = fmt_all(df)
+    for c in MEM_ROWS + [TEACHER]:
+        f = F.get(c)
+        out.append(f"| {LABEL.get(c, c)} | " + " | ".join(f[k] if f else RUN for k, _ in cols) + " |")
+    return out
+
+
 def select_rollout(sel):
     """(cell, flagged, score rows, teacher runs) on the selection split."""
     t_runs = float(sel[sel.learner == TEACHER].runs.mean())
@@ -344,7 +356,7 @@ def tables(split="test"):
              "", "Source: src/cl63_v4_report.py (definitions in its docstring); learners src/cl63_v4.py. Cells: mean ± std "
              "over the pooled cases (cost: median [fraction reached]). Inputs -x (x) | -xk (x, k) | -xkg (x, k, ∇J) | "
              "-xkgo (x, k, ∇J, yᵒᵇˢ); SR / SI / UR = rollout trained on reconstruction error / teacher imitation / J; "
-             "Delta-S, Delta-H = supervised / hybrid delta; LG-S-local = learned local tangent-linear operators + "
+             "Delta-H = hybrid delta (-xkgm: + own L-BFGS memory, L-BFGS base, M9 UO-E law); LG-S-local = learned local tangent-linear operators + "
              "L-BFGS. Physical consistency (balance): |a6| = fast-stable CLV-6 part of the IC error at t = 0 (truth dynamics), "
              "a6 share = |a6| / |IC error|, r_f fast / slow = tendency anomaly vs the nearest estimation-attractor point "
              "(initialization shock); reference rows = first guess (no DA) and true initial state (sampling floor). "
@@ -366,7 +378,9 @@ def tables(split="test"):
                       "**Table 1 — rollout learner: input x training strategy**", ""] + table1(df) + [
                       "", "**Table 2 — architecture (rollout row selected on sel)**", ""] + table2(df, roll, flagged) + [
                       "", "**Table 2b — truth-referenced physics (grid v4 / v5 columns)**", ""] + table2(
-                          df, roll, flagged, T2B_COLS) + [""]
+                          df, roll, flagged, T2B_COLS) + [
+                      "", "**Table 3 — Delta-H memory: -xkgo vs -xkgm (+ 10 own L-BFGS (s, y) pairs, L-BFGS base direction)**",
+                      ""] + table3(df) + [""]
             appendix += [f"### {title}", "", f"teacher runs / case on sel: {t_runs:.3g}", "",
                          "| rollout cell | median fcst RMSE (sel) | runs / case (sel) | eligible | selected |",
                          "|---|---|---|---|---|"]

@@ -179,6 +179,7 @@ def run_fourdvar_d(cost: CostD, method: str, lr: float, max_iter: int = 1000, to
     n_evals = torch.zeros(n, dtype=torch.long)
     c_hist, j_hist, cos_hist = [c.clone()], [], []
     t0, j_prev = time.perf_counter(), None
+    t_hist = [0.0]                                           # wall-clock (s) at which iterate k exists (timing runs)
     for _ in range(max_iter):
         j, g = cost.grad(c)
         n_evals += active.long()
@@ -198,6 +199,7 @@ def run_fourdvar_d(cost: CostD, method: str, lr: float, max_iter: int = 1000, to
         cos_hist.append(torch.nn.functional.cosine_similarity(-f, -g, dim=1))
         c = c - f
         c_hist.append(c.clone())
+        t_hist.append(time.perf_counter() - t0)
         j_prev = j
     wall = time.perf_counter() - t0
     with torch.no_grad():
@@ -213,7 +215,8 @@ def run_fourdvar_d(cost: CostD, method: str, lr: float, max_iter: int = 1000, to
     h = torch.stack(grad_hist, 1)
     gc = torch.cat([h, h[:, -1:].expand(-1, max_iter + 1 - h.shape[1])], 1)
     return {"c_iter": ci.numpy(), "J_iter": ji.numpy(), "cos_step_grad": cs.numpy(), "n_grad_evals": n_evals.numpy(),
-            "grad_cum": gc.numpy(), "control_final": c.numpy(), "wall_s": wall, "n_steps": k_run}
+            "grad_cum": gc.numpy(), "control_final": c.numpy(), "wall_s": wall, "n_steps": k_run,
+            "t_iter": np.array(t_hist + [t_hist[-1]] * pad)}
 
 
 @torch.no_grad()

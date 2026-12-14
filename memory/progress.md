@@ -178,3 +178,88 @@
   x_a -> x_true / x_b. src/fig_geom_rect_4dv.py: one dashboard (hardness + a/b/c) + median table.
   Jobs 85166-85171 (src/scripts/lists/m8r_geom_smoke.txt); outputs tmp/results/m8r_geom/smoke/,
   tmp/figs/m8r_geom_dashboard_smoke.{png,pdf}.
+- 2026-12-11 M10 v5 ST (SR modified, branch decisions.md): rollout.py loss state_traj; cl63_v4.py learner ST-*; m10v4_lists.py
+  stages st / smoke_st (88 / 8 cells); cl63_v4_report.py ST column. Campaign tmp/scripts/campaign/m10v5_st.sh (watchdog
+  job 98259, 12 workers): smoke -> 88 ST cells -> report 22 -> tables (old tables backed up as *_pre_st.md); state
+  tmp/logs/m10v5/st1211/. Not committed.
+- 2026-12-11 M10 v5 xkmo (branch decisions.md): DirectConfig.mem_input + mem_features (meta_b_direct), RollConfig.mem
+  (rollout), cl63_v4 SI-xkmo / DS-xkmo, lists stage mem / smoke_mem (44 / 4), report Table 3 (xkgo vs xkmo).
+  Campaign tmp/scripts/campaign/m10v5_mem.sh, watchdog 98323 chained afterany on the ST watchdog 98270 (12-job cap);
+  state tmp/logs/m10v5/mem1211/. Not committed.
+- 2026-12-11 M10 v5 optimisation curves (pilot): src/fig_m10v5_curves.py (classic | train | infer) -> tmp/figs/m10v5_curves/
+  {classic, train_<family>, infer_<family>}.{png,pdf,csv}; job wrapper tmp/scripts/fig_curves.sh. Classical refs GD /
+  Adagrad: lists stages lrtune (308, 100 val cases) / classic (44 test), pick cl63_select.py lr5 -> <truth dir>/
+  opt_lr_seed42.json, tmp/results/m10v5/lrtune.md; campaign tmp/scripts/campaign/m10v5_classic.sh (watchdog 98418,
+  afterany xkmo 98323). Figures rendered once without GD / Adagrad (L-BFGS only); rerun after the classic campaign.
+- 2026-12-11 15:31 xkmo campaign DONE (watchdog 98323): smoke 4, cells 44, report 22 (24 learners), tables test / train
+  rebuilt with Table 3 (no 'running' left); post-ST tables kept as m10v5_tables_{test,train}_pre_mem.md. No findings written.
+- 2026-12-11 Curves x-axis -> computational cost (pilot): cumulative model runs = forward + adjoint (gradient = 2, forward-only
+  = 1, network evals 0; no-grad rollouts at cost 0), J at budget C = last iterate with runs <= C; classic + infer
+  figures (fig_m10v5_curves.py). J / J*_T = J over the teacher's final J on the same case.
+- 2026-12-11 IC error vs J / J*_T figure (pilot): cl63_v4.py mode iters (reload learners + teacher, deterministic test
+  inference, x0 / J iterates -> tmp/results/m10v5/iters/; smoke reproduces the cell records' J), lists stage iters (22),
+  fig_m10v5_curves.py ic -> tmp/figs/m10v5_curves/ic_<family>.*; campaign tmp/scripts/campaign/m10v5_iters.sh
+  (watchdog 98554) chained afterany on the classic watchdog 98418.
+- 2026-12-11 Delta-H-xkgm (branch decisions.md): xkmo code removed; HistMLPNet nx; cl63_v4 DH-xkgm; lists MEMORY = [DH-xkgm],
+  LEARNERS without DS-xkgo, stage iters_mem; report Table 2 without Delta-S, Table 3 DH-xkgo vs DH-xkgm; figures Delta-H
+  family xkgo + xkgm. Campaign tmp/scripts/campaign/m10v5_dhm.sh (watchdog chained afterany iters 98554): archive ->
+  smoke 2 -> cells 22 -> report -> tables (backup *_pre_dhm.md) -> iters_mem 22 -> all figures. State tmp/logs/m10v5/dhm1211/.
+- 2026-12-12 Adam replaces Adagrad + linear curve axes (branch decisions.md): lists OPT_GRID adam, stages lrtune_adam /
+  classic_adam; fig_m10v5_curves.py CLASSIC adam, linear axes, ic x reversed. Campaign tmp/scripts/campaign/m10v5_adam.sh
+  (watchdog 99890, afterany DH-xkgm 98602): archive Adagrad -> lrtune 154 -> lr5 -> classic 22 -> figures.
+- 2026-12-12 14:06 Adam campaign DONE (99890): Adagrad archived (tmp/archive/m10v5_adagrad1212/), Adam lrtune 154 + test 22,
+  picks in tmp/results/m10v5/lrtune.md (only edge pick: GD F2 E2 weak 1e-4). Figures re-rendered linear; classic / infer
+  y and ic x clipped at the first guess + 10 % (Adam's early weak-constraint excursion, 30-300 x J*_T; full values in the
+  CSVs), y bottom pinned to the lowest plotted median. 17 figures in tmp/figs/m10v5_curves/.
+- 2026-12-12 Summary tables (pilot "result table for all new grid, trajectory SR + memory, summary only"): new src/cl63_v5_summary.py
+  parses m10v5_tables_<split>.md (no recompute) -> tmp/results/m10v5/m10v5_summary_test.md: A = SR vs ST (per family the
+  sel-split best input, Table-2 rule) + L-BFGS / no DA; B = Delta-H-xkgo vs -xkgm vs L-BFGS (IC, fcst, a6 share, runs).
+  13 settings. No findings written. Curve-visualisation proposal given in chat (not built).
+- 2026-12-12 Figure (a) "three" (pilot: build (a) with a6 share): fig_m10v5_curves.py mode three (not in 'all') -> tmp/figs/
+  m10v5_curves/three_{osse_F1,osse_F2,ose_strong,ose_weak}.{png,pdf,csv}: rows J / J*_T, IC error, a6 share vs model runs
+  (median, x cut 400), methods L-BFGS / GD / Adam / SR-xkg / ST-xkg / DH-xkgo / DH-xkgm. a6 per iterate on the cached truth
+  CLV bases (check tmp/scripts/check_three_a6.py: teacher final a6 share L1|F1 strong 0.355 ± 0.285 = Table 3). Job wrapper
+  tmp/scripts/fig_three.sh (jobs 100056 / 100058). save() legend / layout offset via fig._legend_y (default unchanged).
+- 2026-12-13 Time-axis remake (pilot: same x / y scale, raw J, no-DA reference line, x = wall-clock time; Q&A: controlled
+  timing run). Per-iterate wall clock t_iter added to run_fourdvar_d (coupled/da.py), run_direct (meta_b_direct, + numpy
+  import), run_learned_gradient, Rollout.unroll / run_rollout(diag=False: no diagnostic gradients). cl63_v4.py mode timing
+  (one case at a time, 1 thread, warm-up discarded; --cases a:b part files, --learners, --timing_dir) -> tmp/results/m10v5/
+  timing/<truth>/<model>_<c>_<method>_test[_c<a>-<b>].nc. Smoke: per-case runs reproduce the batched records to round-off
+  (teacher F1|E1 weak: one case rel dJ 1.5e-4, stopping-rule level); nodes 208 / 209 agree within 2 %; physical model
+  ~0.2 s / gradient vs MLP emulator ~0.04 s. Campaign: 616 tasks (tmp/scripts/m10v5_timing_lists.py -> tmp/lists/
+  m10v5_timing_node{0,1,2}.txt), tmp/scripts/timing_node.sh exclusive nodes 208 / 209 / 212, 64 processes each, jobs
+  101573-101575; logs tmp/logs/m10v5/timing/. Figures: new src/fig_m10v5_time.py (classic / infer / ic / three, shared
+  limits, --tmax) -> tmp/figs/m10v5_time/ (model-run figures in tmp/figs/m10v5_curves/ kept).
+- 2026-12-13 Model-error comparison (pilot: "4D-Var distortion due to model error and its meta solution, every input"; no
+  best-input selection): new src/cl63_v5_model_error.py (parses the v5 tables, nothing recomputed) -> tmp/results/m10v5/
+  m10v5_model_error_test.md: groups OSSE strong / weak, OSE strong / weak; columns = model-error level; rows = L-BFGS,
+  ST / SI / UR x (x, xk, xkg, xkgo), no DA, floor; tables IC, fcst, a6 share, model runs (time pending: timing run).
+  Checked: OSSE bad-emulator strong L-BFGS IC = no DA (6.34) is a pooling coincidence (per case: 6.339 vs 6.337).
+  Earlier Table-1 draft (one row per family, sel-split input) superseded; not written.
+- 2026-12-13 cl63_v5_model_error.py rebuilt on the per-case CSVs (tmp/results/m10v5/cases/; pooled cells identical to the
+  tables), --truth pooled|F1|F2 -> m10v5_model_error_test.md (pooled) and m10v5_model_error_test_F1.md (pilot: "OSSE F1
+  case"). Cost fixed to the Table-2 unit (1 run per gradient; rollout with gradient input = 20, not 40).
+- 2026-12-13 Timing run v1 (64 processes / node) REJECTED by the load check (tmp/scripts/check_timing_load.py): J identical,
+  wall clock 1.1-2.2x slower than a lone process, non-uniform across methods. Nodes 208-213 = 2 x AMD EPYC 9224 (48
+  physical cores, SMT on). Calibration (tmp/scripts/timing_calib.sh, check_timing_calib.py; job 101761): P copies per
+  node -> median slowdown 1.02 (P 8), 1.07 (16), 1.10 (24), 1.13 (32), 1.17 (48). v1 records archived
+  tmp/results/m10v5/timing_load64 (+ logs). Rerun v2: shared task pool tmp/scripts/timing_pool.sh (8 workers per
+  exclusive node, mkdir locks tmp/logs/m10v5/timing_locks), list tmp/lists/m10v5_timing_pool.txt (616 tasks), jobs
+  101770-101775 on 208-213 (3 running, 3 pending). Measured v1 workload 398 core-h under load (~250 lone).
+- 2026-12-14 Timing run v2 DONE: 616 / 616 tasks, 1364 records in tmp/results/m10v5/timing/ (nodes 208 / 209 / 211 / 212,
+  8-9 h; pending pool jobs 101772 / 101775 cancelled, no work left). No traceback. Load check vs lone smoke (L1 | f1 strong,
+  cases 0-2): ratio 0.96-1.04 for every method, J identical -> wall-clock times usable. Next: fig_m10v5_time.py (tmax to
+  choose) + time column of the model-error tables.
+- 2026-12-14 Time-axis figures rendered (pilot "start time-axis figures"): src/fig_m10v5_time.py all --tmax 25 (covers the
+  L-BFGS median time to convergence in every problem, 1.8-23.6 s; GD / Adam / DH-xkgo cut, ~200 s) via tmp/scripts/
+  fig_time.sh (jobs 102674, 102679) -> tmp/figs/m10v5_time/ 15 figures + CSVs. Shared limits J 1.2-72.4, IC 1.4-11.5,
+  a6 0-0.39. No-DA line restyled thin solid black (dotted clashed with GD). Open: shared linear J range squeezes the
+  OSSE panels (J 3-20 vs OSE first guess up to 66); options given to the pilot (log J / per-group range). No findings.
+- 2026-12-14 Case tables (pilot: one OSSE + one OSE table, input x configuration, 4 metrics; OSSE truth F1 -> F1 / E1 / E1b,
+  OSE truth L1 -> F1 / F2): new src/cl63_v5_case_tables.py [--constraint] -> tmp/results/m10v5/m10v5_case_tables_test_strong.md
+  (IC / fcst / a6 share from cases CSVs, time per case from the timing run + model runs). Strong only so far. No findings.
+- 2026-12-14 Pre-commit cleanup (pilot: "remove the q edit, remove useless scripts, summary in findings, commit message"):
+  q-sweep work of 2026-12-14 (Step 0 IC vs q from the qtune records; Step 2 weak-sweep driver + its 4-case smoke, job
+  102876 cancelled) moved to tmp/archive/m10v5_qsweep1214/ (src/cl63_v5_weak_sweep.py, tmp/scripts/qsweep_ic.*,
+  smoke list / logs / records, copy of qsweep_ic.md). Branch findings.md §8 added (ST, DH-xkgm, Adam, timing,
+  model-error / case tables, a6 and strong ≈ weak readings). Git left to the pilot.

@@ -43,6 +43,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import torch
 
 from ..da.cost import FourDVarCost, window_trajectory
@@ -278,10 +279,10 @@ class HistMLPNet(torch.nn.Module):
     """
 
     def __init__(self, d: int, n_obs: int, m: int, hidden: int = 64, n_layers: int = 2, emb_dim: int = 8,
-                 log_k: bool = True, max_log_dev: float = 10.0):
+                 log_k: bool = True, max_log_dev: float = 10.0, nx: int = 3):
         super().__init__()
-        self.d, self.n_obs, self.m, self.d_obs, self.max_log_dev = d, n_obs, m, 0, max_log_dev
-        self.blocks = blocks(d)
+        self.d, self.n_obs, self.m, self.d_obs, self.max_log_dev, self.nx = d, n_obs, m, 0, max_log_dev, nx
+        self.blocks = blocks(d, nx)
         self.emb = IterationEmbedding(emb_dim, log_input=log_k)
         layers, width = [], 3 * d + 2 * m * d + m + emb_dim
         for _ in range(n_layers):
@@ -436,7 +437,7 @@ class DirectDelta:
         d = self.net.d
         S, Y = hist
         b = self.base_dir(g, hist)
-        bs, gs = grad_scale(b, d), grad_scale(g, d)
+        bs, gs = grad_scale(b, d, self._nx), grad_scale(g, d, self._nx)
         feats = (torch.asinh(S / bs[:, None, :]), torch.asinh(Y / gs[:, None, :]),
                  (S.abs().sum(-1) > 0).to(x.dtype))
         return bs * self.net(self._x_in(x), g / gs, b / bs, k, feats)
@@ -482,7 +483,7 @@ class DirectDelta:
         x, g, k, t, obs, ctx, hist = self._rows(p, slice(None))
         _, gl = self.to_learner(x, g, ctx)
         if self.cfg.hist_m:
-            u = t / grad_scale(self.base_dir(g, hist), self.net.d)
+            u = t / grad_scale(self.base_dir(g, hist), self.net.d, self._nx)
         else:
             u = -self.step_to_learner(t, ctx) / grad_scale(gl, self.net.d, self._nx)
         with torch.no_grad():
@@ -605,7 +606,7 @@ def build_direct(d: int, cfg: DirectConfig, ctrl_mean, ctrl_std, n_obs: int = 0,
         assert cfg.coords == "raw" and not cfg.obs_input and n_obs, "hist_m: raw coordinates, no obs input, n_obs"
         if getattr(cfg, "hist_arch", "temporal") == "mlp":
             net = HistMLPNet(d, n_obs, cfg.hist_m, hidden=cfg.hidden, n_layers=cfg.n_layers, emb_dim=cfg.emb_dim,
-                             log_k=cfg.log_k, max_log_dev=cfg.max_log_dev).to(ctrl_mean.dtype)
+                             log_k=cfg.log_k, max_log_dev=cfg.max_log_dev, nx=nx).to(ctrl_mean.dtype)
             return DirectDelta(net, cfg, ctrl_mean, ctrl_std)
         from .temporal_net import HistTemporalNet
         net = HistTemporalNet(d, n_obs, cfg.hist_m, hidden=cfg.hidden, n_layers=cfg.n_layers, emb_dim=cfg.emb_dim,
@@ -654,6 +655,7 @@ def run_direct(cost: FourDVarCost, x0_init: torch.Tensor, learner: DirectDelta, 
     n_evals = torch.zeros(n, dtype=torch.long)
     x0_hist, j_hist, cos_hist, grad_hist = [c[:, :nx].clone()], [], [], [torch.zeros(n, dtype=torch.long)]
     t0 = time.perf_counter()
+    t_hist = [0.0]                                           # wall-clock (s) at which iterate k exists (timing runs)
     j_prev = None
     for k in range(max_iter):
         with torch.enable_grad():
@@ -695,6 +697,7 @@ def run_direct(cost: FourDVarCost, x0_init: torch.Tensor, learner: DirectDelta, 
         # rejected cases: halve the rejected move from the last accepted point
         c = torch.where(rej[:, None], c_prev + (c - c_prev) / 2, c_prev - step)
         x0_hist.append(c[:, :nx].clone())
+        t_hist.append(time.perf_counter() - t0)
         j_prev = j
     wall = time.perf_counter() - t0
 
@@ -716,7 +719,7 @@ def run_direct(cost: FourDVarCost, x0_init: torch.Tensor, learner: DirectDelta, 
            "n_grad_evals": n_evals.numpy(),
            "converged": ((active == 0) & (n_evals < max_iter) & torch.isfinite(j_final)).numpy(),
            "x0_a": c[:, :nx].numpy(), "wall_s": wall, "control_final": c.numpy(),
-           "grad_cum": _pad_cum(grad_hist, max_iter)}
+           "grad_cum": _pad_cum(grad_hist, max_iter), "t_iter": np.array(t_hist + [t_hist[-1]] * pad)}
     if cost.weak:
         out["eta_final"] = cost.unpack(c)[1].numpy()
     return out

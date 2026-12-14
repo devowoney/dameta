@@ -119,7 +119,44 @@ def pick_lr():
     print("\n".join(md))
 
 
+def pick_lr5():
+    """Grid v5 (2026-12-11): GD and Adam (2026-12-12: replaces Adagrad) step size per problem (truth, model, constraint), same rule as pick_lr
+    (100 VAL cases, 1000 iterations, lowest median final J among the step sizes with <= 2 % non-finite cases)
+    -> <truth dir>/opt_lr_seed42.json {method: {"<model>/<constraint>": lr}}, tmp/results/m10v5/lrtune.md."""
+    sys.path.insert(0, str(ROOT / "src" / "scripts"))
+    from m10v4_lists import OPT_GRID, PROBLEMS, RES as RES5
+    res = ROOT / RES5
+    md = ["# M10 grid v5 GD / Adam step size (100 val cases, 1000 iterations): median final J [non-finite]", ""]
+    picks = {t: {meth: {} for meth in OPT_GRID} for t in TRUTH_DIRS}
+    for meth, grid in OPT_GRID.items():
+        md += [f"## {meth}", "", "| problem | " + " | ".join(f"{v:g}" for v in grid) + " | pick |",
+               "|---|" + "---|" * (len(grid) + 1)]
+        for t, m, c in PROBLEMS:
+            cell, ok = {}, {}
+            for lr in grid:
+                f = res / "lrtune" / f"{t}_{m}_{c}_{meth}_lr{lr:g}.nc"
+                if not f.exists():
+                    continue
+                j = xr.load_dataset(f).J_iter.values[:, -1]
+                nd = int((~np.isfinite(j)).sum())
+                cell[lr] = f"{np.nanmedian(j):.2f} [{nd}]"
+                if nd <= 0.02 * len(j):
+                    ok[lr] = float(np.nanmedian(j))
+            lr = min(ok, key=ok.get)
+            picks[t][meth][f"{m}/{c}"] = lr
+            edge = " EDGE" if lr in (grid[0], grid[-1]) else ""
+            md.append(f"| {t} {m.upper()} {c} | " + " | ".join(cell.get(v, "—") for v in grid) + f" | {lr:g}{edge} |")
+        md.append("")
+    for t, p in picks.items():
+        (TRUTH_DIRS[t] / f"opt_lr_seed{SEED}.json").write_text(json.dumps(p, indent=1))
+    (res / "lrtune.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "lr5":
+        pick_lr5()
+        sys.exit()
     if sys.argv[1] == "q":
         pick_q(sys.argv[2] if len(sys.argv) > 2 else "L1")
     else:

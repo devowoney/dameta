@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from cl63_select import Q_GRID  # noqa: E402
-from dameta.coupled.da import GRID  # noqa: E402   env M10_GRID (v4 default | v5: obs x, X; per-model fg / B; UR J/J0)
+from dameta.coupled.da import GRID, TRUTH_DIRS  # noqa: E402   env M10_GRID (v4 default | v5: obs x, X; per-model fg / B; UR J/J0)
 
 TAG = f"m10{GRID}"
 LOG = f"tmp/logs/{TAG}"
@@ -37,8 +37,12 @@ PROBLEMS = ([("F1", "f1", "strong")] + [("F1", m, c) for m in ("e1", "e1b") for 
             + [("L1", m, c) for m in OSE_MODELS for c in ("strong", "weak")])
 INPUTS = ["x", "xk", "xkg", "xkgo"]
 ROLL = [f"{s}-{x}" for s in ("SR", "SI", "UR") for x in INPUTS]
-LEARNERS = ROLL + ["DS-xkgo", "DH-xkgo", "LG-L", "teacher"]
-SLOW_FIRST = ["DH-xkgo", "LG-L", "SI-xkgo", "SI-xkg", "DS-xkgo"]      # campaign order: slowest first
+ST = [f"ST-{x}" for x in INPUTS]
+MEMORY = ["DH-xkgm"]                      # Delta-H with own L-BFGS memory (M9 UO-E law; pilot 2026-12-11): stage mem                                    # SR modified (pilot 2026-12-11): stages st / smoke_st
+LEARNERS = ROLL + ["DH-xkgo", "LG-L", "teacher"]    # Delta-S removed from the grid (pilot 2026-12-11)
+OPT_GRID = {"gd": [1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 0.1],                   # classical references (2026-12-11)
+            "adam": [1e-3, 3e-3, 1e-2, 3e-2, 0.1, 0.3, 1.0]}          # Adam replaces Adagrad (pilot 2026-12-12)
+SLOW_FIRST = ["DH-xkgm", "DH-xkgo", "LG-L", "SI-xkgo", "SI-xkg"]      # campaign order: slowest first
 SMOKE = " --smoke"
 
 
@@ -53,6 +57,14 @@ SMOKE_PROBLEMS = [("L1", "e1b", "weak"), ("F1", "e1", "strong")]   # OSE weak em
 def stage(name, smoke=False):
     T = []
     probs = PROBLEMS
+    learners = LEARNERS
+    meths = list(OPT_GRID)
+    if name in ("lrtune_adam", "classic_adam"):            # Adam only (GD records kept)
+        name, meths = name[:-5], ["adam"]
+    if name in ("st", "smoke_st"):                         # ST cells only (SR with the truth-trajectory loss)
+        learners, name = ST, ("smoke_cells" if name == "smoke_st" else "cells")
+    elif name in ("mem", "smoke_mem"):                     # DH-xkgm cells only (Delta-H with own L-BFGS memory)
+        learners, name = MEMORY, ("smoke_cells" if name == "smoke_mem" else "cells")
     if name in ("smoke_pairs", "smoke_cells"):            # smoke: 2 problems, all 16 learners, --smoke budgets
         name, smoke, probs = name[6:], True, SMOKE_PROBLEMS
     sm = SMOKE if smoke else ""
@@ -79,12 +91,38 @@ def stage(name, smoke=False):
                           f"python src/cl63_v4.py pairs --truth {t} --model {m} --constraint {c}{sm}",
                           [f"{pre}_train.pt", f"{pre}_val.pt"]))
     elif name == "cells":
-        for lr in sorted(LEARNERS, key=lambda x: SLOW_FIRST.index(x) if x in SLOW_FIRST else len(SLOW_FIRST)):
+        for lr in sorted(learners, key=lambda x: SLOW_FIRST.index(x) if x in SLOW_FIRST else len(SLOW_FIRST)):
             for t, m, c in probs:
                 outs = [f"{res}/{t}/{m}_{c}_{lr}_{s}.nc" for s in ("test", "sel", "train")]
                 T.append(task(f"cell_{t}_{m}_{c}_{lr}{'_smoke' if smoke else ''}",
                               f"python src/cl63_v4.py cell --truth {t} --model {m} --constraint {c} --learner {lr}{sm}",
                               outs))
+    elif name == "lrtune":                                 # GD / Adam step size: 100 val cases, 1000 iterations
+        for t, m, c in probs:
+            for meth in meths:
+                grid = OPT_GRID[meth]
+                for lr in grid:
+                    out = f"{res}/lrtune/{t}_{m}_{c}_{meth}_lr{lr:g}.nc"
+                    T.append(task(f"lrtune_{t}_{m}_{c}_{meth}_lr{lr:g}",
+                                  f"python src/cl63_run.py classical --truth {t} --model {m} --constraint {c} "
+                                  f"--method {meth} --lr {lr:g} --split val --n 100 --no_diag --out {out}", [out]))
+    elif name == "classic":                                # GD / Adam on test with the picked step (cl63_select lr5)
+        for t, m, c in probs:
+            picks = json.loads((TRUTH_DIRS[t] / "opt_lr_seed42.json").read_text())
+            for meth in meths:
+                lr = picks[meth][f"{m}/{c}"]
+                out = f"{res}/{t}/{m}_{c}_{meth}_test.nc"
+                T.append(task(f"classic_{t}_{m}_{c}_{meth}",
+                              f"python src/cl63_run.py classical --truth {t} --model {m} --constraint {c} "
+                              f"--method {meth} --lr {lr:g} --split test --no_diag --out {out}", [out]))
+    elif name == "iters":                                  # x0 iterates of every learner on test (IC error vs J figure)
+        for t, m, c in probs:
+            T.append(task(f"iters_{t}_{m}_{c}", f"python src/cl63_v4.py iters --truth {t} --model {m} --constraint {c}",
+                          [f"{res}/iters/{t}/{m}_{c}_teacher_test.nc"]))
+    elif name == "iters_mem":                              # top-up: iterate records of the MEMORY learners only
+        for t, m, c in probs:
+            T.append(task(f"itersmem_{t}_{m}_{c}", f"python src/cl63_v4.py iters --truth {t} --model {m} --constraint {c}",
+                          [f"{res}/iters/{t}/{m}_{c}_{lr}_test.nc" for lr in MEMORY]))
     elif name == "report":                                 # per-case metrics of every problem (test, sel, train)
         for t, m, c in probs:
             outs = [f"{res}/cases/{t}_{m}_{c}_{s}.csv" for s in ("test", "sel", "train")]
@@ -93,7 +131,7 @@ def stage(name, smoke=False):
         from cl63_badness import PAIRS
         for _, t, m in PAIRS:
             T.append(task(f"badness_{t}_{m}", f"python src/cl63_badness.py run {t} {m}", [f"{res}/badness/{t}_{m}.csv"]))
-    out = ROOT / f"tmp/lists/{TAG}_{name}{'_smoke' if smoke else ''}.json"
+    out = ROOT / f"tmp/lists/{TAG}_{name}{'_adam' if meths == ['adam'] else ''}{'_st' if learners is ST else '_mem' if learners is MEMORY else ''}{'_smoke' if smoke else ''}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(T, indent=1))
     print(name, len(T), "tasks ->", out.relative_to(ROOT))

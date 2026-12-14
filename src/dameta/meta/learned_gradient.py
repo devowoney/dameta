@@ -347,6 +347,7 @@ def run_learned_gradient(cost: FourDVarCost, x0_init: torch.Tensor, learner, met
     outer, fwd_hist = torch.zeros(n, dtype=torch.long), [torch.zeros(n, dtype=torch.long)]   # forward runs to iterate k
     x0_hist, j_hist, cos_hist, cosg_hist = [c[:, :nx].clone()], [], [], []
     t0, j_prev = time.perf_counter(), None
+    t_hist = [0.0]                                           # wall-clock (s) at which iterate k exists (timing runs)
     for k in range(max_iter):
         fwd = forward_run(cost, c)
         j = fwd["J"]
@@ -369,6 +370,7 @@ def run_learned_gradient(cost: FourDVarCost, x0_init: torch.Tensor, learner, met
             cosg_hist.append(torch.nn.functional.cosine_similarity(g_hat, g_ex, dim=1))
         c = c - f
         x0_hist.append(c[:, :nx].clone())
+        t_hist.append(time.perf_counter() - t0)
         j_prev = j
     wall = time.perf_counter() - t0
     with torch.no_grad():
@@ -393,7 +395,7 @@ def run_learned_gradient(cost: FourDVarCost, x0_init: torch.Tensor, learner, met
            "cos_ghat_grad": _pad(cosg_hist), "n_grad_evals": np.zeros(n, dtype=np.int64), "n_fwd_evals": n_fwd.numpy(),
            "converged": ((active == 0) & (n_fwd < max_iter) & torch.isfinite(j_final)).numpy(),
            "x0_a": c[:, :nx].numpy(), "wall_s": wall, "control_final": c.numpy(),
-           "fwd_cum": _cum(fwd_hist, max_iter)}
+           "fwd_cum": _cum(fwd_hist, max_iter), "t_iter": np.array(t_hist + [t_hist[-1]] * pad)}
     if cost.weak:
         out["eta_final"] = cost.unpack(c)[1].numpy()
     return out
