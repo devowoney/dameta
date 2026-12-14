@@ -263,3 +263,12 @@
   102876 cancelled) moved to tmp/archive/m10v5_qsweep1214/ (src/cl63_v5_weak_sweep.py, tmp/scripts/qsweep_ic.*,
   smoke list / logs / records, copy of qsweep_ic.md). Branch findings.md §8 added (ST, DH-xkgm, Adam, timing,
   model-error / case tables, a6 and strong ≈ weak readings). Git left to the pilot.
+- 2026-12-14 Weak-vs-strong pilot sweep DONE (pilot: Step 2 on OSSE F1 only, 10 test cases): src/cl63_v5_weak_sweep.py
+  (restored from tmp/archive/m10v5_qsweep1214/), 138 runs (6 configurations x F1 / E1 / E1b x strong, 6 q, Q_true),
+  jobs 102882-102891 (10 nodes, 7 parallel), all completed, no traceback -> tmp/results/m10v5/weak_sweep.md; branch
+  findings §9 (window length is the factor; Q_true ~ best q). Driver generalised to any truth (--truth; records now
+  <cfg>/<truth>/, pilot records moved to <cfg>/F1/, rebuilt pilot table rows identical), forecast blow-up added to
+  the divergence rule, modes grid / report_grid for the L320 22-problem grid (decisions.md 2026-12-14):
+  tmp/lists/m10v5_wl320.txt (22 lines, 50 cases) written, NOT RUN (pilot: one more point to modify first).
+  Slurm cleanup: one-off wrappers / lists (timing smoke / node / calib, m10v4 smoke / regress, wsweep parts, check
+  lists) moved to tmp/archive/slurm1214/.

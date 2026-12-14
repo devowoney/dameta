@@ -449,3 +449,54 @@ Weak-constraint and train-split rows: tmp/results/m10v5/m10v5_tables_{test,train
 - Outputs: `tmp/results/m10v5/{m10v5_tables_test, m10v5_summary_test, m10v5_model_error_test{,_F1},
   m10v5_case_tables_test_strong, lrtune}.md`, timing records `tmp/results/m10v5/timing/`, figures
   `tmp/figs/m10v5_{curves,time}/`.
+
+## 9. When does weak constraint beat strong? Pilot sweep on OSSE truth F1 [2026-12-14]
+
+### 9.1 Method
+
+Strong-Wolfe L-BFGS (Table-2 teacher settings), strong vs weak, on OSSE truth F1, **10 test cases** (pilot size),
+models F1 (perfect, control), E1 (good emulator), E1b (bad emulator). From the v5 baseline (window 160, x and X
+every 40, B × 4) ONE factor changes: window 320 / 480, obs every 10 steps, all 6 variables observed, B × 1.
+Observations regenerated with one shared noise draw (decisions.md 2026-12-14). Weak runs: Q = q I, q ∈ {0.3, 1, 3,
+10, 30, 100} per obs interval, and Q_true = the diagonal variance of the true model error per obs interval (oracle).
+dIC = paired mean IC(strong) − IC(weak) ± standard error (> 0: weak better). 138 runs, no failure, no diverged
+analysis.
+
+### 9.2 Results (dIC at the best q; IC strong → weak)
+
+| configuration | F1 (perfect) | E1 (good emulator) | E1b (bad emulator) |
+|---|---|---|---|
+| base (L 160) | +0.43 ± 0.47 (q 3) | +0.18 ± 0.18 (q 3) | +0.34 ± 0.43 (q 10) |
+| L320 | ≤ −0.03 at every q | +0.40 ± 0.40 (q 0.3); Q_true +0.45 ± 0.41 | **+3.50 ± 0.93** (q 10; 7.38 → 3.87); Q_true +2.99 ± 1.15 |
+| L480 | ≤ −0.30 at every q | **+4.77 ± 2.83** (q 3; 9.10 → 4.33); Q_true +4.23 | **+6.53 ± 2.19** (q 1; 11.76 → 5.22); Q_true +6.95 ± 2.60 |
+| obs every 10 | ≤ −0.27 | +0.07 ± 0.15 (q 0.3) | +1.06 ± 0.49 (q 3) |
+| all 6 observed | ≤ −0.21 | ≤ −0.12 | +0.43 ± 0.26 (q 3) |
+| B × 1 | +0.02 ± 0.07 | +0.01 ± 0.13 | +0.11 ± 0.11 |
+
+1. **Window length is the factor.** With the perfect model, strong 4D-Var improves with the window (IC 4.86 → 3.91
+   → 3.92) and weak only adds freedom (−0.3 to −1.6). With model error, strong degrades with the window (E1b 3.86 →
+   7.38 → 11.76) while weak stays at 3.9–5.2.
+2. **At the v5 window (160) weak and strong agree within noise**, whatever q — consistent with §8.2.5. Denser or
+   complete observations help weak only with the bad emulator (≤ +1.1); B × 1 changes nothing.
+3. **Q_true does as well as the best scalar q** (L320 E1b +2.99 vs +3.50; L480 E1b +6.95 vs +6.53; L320 E1 +0.45
+   vs +0.40). The useful q (1–10 with model error) is 10–3000 × the χ² picks (0.001–0.3). The estimated η stays
+   below its prior and below η_true (L320 E1b Q_true: 0.67 vs 1.50).
+4. **Cost**: weak needs 2–6 × the model runs of strong (L320 E1b: 197 vs 50; L480: 360 vs 112).
+
+### 9.3 Limitations
+
+- 10 cases: standard errors 0.4–2.8; the table orders configurations, it does not establish effect sizes.
+- Strong L480 E1 (IC 9.10 ± 9.27) has a few cases in a poor local minimum of the long window; part of weak's gain
+  there may be escaping those minima rather than absorbing model error.
+- The best q is a truth-informed choice; Q_true is an oracle (truth trajectory). Neither is available in an OSE
+  without the truth; a truth-free Q estimate is still open.
+- One weak L480 q = 100 run has a blown-up forecast (fcst mean 3.5e5) that the x0-only divergence rule of the pilot
+  did not flag; the forecast check was added afterwards (pilot records not re-flagged).
+
+### 9.4 Next (decisions.md 2026-12-14)
+
+Grid L320: strong vs weak Q_true on the 22 v5 problems, 50 test cases — set up (tmp/lists/m10v5_wl320.txt), not run.
+
+Reproducibility: `src/cl63_v5_weak_sweep.py` (`lists` / `run` / `report`; `grid` / `report_grid` for L320); records
+`tmp/results/m10v5/weak_sweep/<cfg>/<truth>/`, table `tmp/results/m10v5/weak_sweep.md`; list
+`tmp/lists/m10v5_wsweep.txt`; logs `tmp/logs/m10v5/wsweep/` (10 Slurm jobs 102882–102891).
