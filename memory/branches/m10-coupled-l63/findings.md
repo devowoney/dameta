@@ -500,3 +500,82 @@ Grid L320: strong vs weak Q_true on the 22 v5 problems, 50 test cases — set up
 Reproducibility: `src/cl63_v5_weak_sweep.py` (`lists` / `run` / `report`; `grid` / `report_grid` for L320); records
 `tmp/results/m10v5/weak_sweep/<cfg>/<truth>/`, table `tmp/results/m10v5/weak_sweep.md`; list
 `tmp/lists/m10v5_wsweep.txt`; logs `tmp/logs/m10v5/wsweep/` (10 Slurm jobs 102882–102891).
+
+## 10. Grid L320: strong vs weak (Q_true) on the 22 problems, with coupled consistency C1 / C2 [2026-12-15]
+
+### 10.1 Method
+
+v5 problem with a **320-step window** (obs of x, X every 40, R = 4 I, static B × 4, own-model first guess), shared
+obs-noise draw; strong-Wolfe L-BFGS strong on the 12 (truth, model) pairs, weak with the oracle Q_true (diagonal
+variance of the true model error per obs interval) on the 10 pairs with model error; **50 test cases**; 3 diverged
+cases (OSE L1 | F1 strong, L1 | F2 strong and weak) left out. dIC = paired IC(strong) − IC(weak) ± standard error.
+
+**Covariant Lyapunov vectors (CLVs).** A small error evolves as δx(t+1) = J δx(t); CLV v_i is the direction, carried
+by the flow, along which an error grows or decays at the Lyapunov rate λ_i: e = Σ a_i v_i, a_i(t) ≈ a_i(0) e^{λ_i t}.
+They are not orthogonal and depend on the state. Coupled L63 (L1): λ = +0.87 (fast unstable), +0.095 (slow
+unstable), ≈ 0 (two neutral, shifts along the flow), **−1.47 (CLV 5, slow-stable, e-fold 0.68 TU)**, **−14.5 (CLV 6,
+fast-stable, e-fold 0.07 TU)**. An error along CLV 5 / 6 points off the attractor; the dynamics expels it (initialization
+shock), and the observations barely constrain CLV 6. Error along CLV 5 / 6 = imbalance of the analysis.
+
+**C1 (off-attractor error per subsystem).** e(t) = M_est^t(x0_a) − x_t(t) (IC only), decomposed on the truth CLVs at
+x_t(t): e(t) = Σ_{i≤4} c_i b_i + a5 v5 + a6 v6 (b_i = BLV; v6 = FLV_6; v5 = span(BLV_1..5) ∩ span(FLV_5..6));
+|a5| slow, |a6| fast, t = 0 and 40. Truth = 0; x_b small (a model forecast lies on an attractor).
+
+**C2 (cross-subsystem transfer).** With x = (u fast, v slow) and r(t) = M_est^t(u_t, v_t):
+slow→fast(t) = ‖P_f M_est^t(u_t, v_a) − P_f r(t)‖, fast→slow(t) = ‖P_s M_est^t(u_a, v_t) − P_s r(t)‖,
+t = 40, 160, 320. The reference r removes the model's own error: only the transferred IC error remains.
+
+### 10.2 Results (mean over 50 cases)
+
+**IC error: weak (Q_true) beats strong in all 10 model-error problems.**
+
+| problem | strong | weak | dIC | runs strong / weak |
+|---|---|---|---|---|
+| OSSE F1 \| E1 | 4.08 | 3.78 | +0.30 ± 0.18 | 49 / 137 |
+| OSSE F2 \| E2 | 5.03 | 4.53 | +0.50 ± 0.20 | 52 / 137 |
+| OSE L1 \| F1 | 4.78 | 4.26 | +0.60 ± 0.14 | 36 / 155 |
+| OSE L1 \| E1 | 5.96 | 4.60 | +1.36 ± 0.45 | 46 / 124 |
+| OSE L1 \| F2 | 11.70 | 9.32 | +2.14 ± 1.00 | 73 / 446 |
+| OSE L1 \| E1b | 8.45 | 5.73 | +2.72 ± 0.48 | 84 / 200 |
+| OSE L1 \| E2 | 12.26 | 9.38 | +2.88 ± 0.87 | 82 / 428 |
+| OSSE F1 \| E1b | 8.70 | 5.20 | +3.50 ± 0.55 | 74 / 191 |
+| OSSE F2 \| E2b | 9.76 | 5.82 | +3.94 ± 0.60 | 63 / 197 |
+| OSE L1 \| E2b | 14.37 | 9.71 | +4.67 ± 0.81 | 129 / 418 |
+
+Perfect model (strong only): F1 | F1 3.32, F2 | F2 4.00. Forecast RMSE changes by −0.7 to +0.9 (not systematically).
+
+**C1 / C2, bad-emulator problems (x_b → strong → weak):**
+
+| problem | \|a5(0)\| | \|a5(40)\| | \|a6(0)\| | slow→fast (40) |
+|---|---|---|---|---|
+| OSSE F1 \| E1b | 1.94 → 3.35 → 1.74 | 2.07 → 2.86 → 1.58 | 0.18 → 1.87 → 1.42 | 0.66 → 1.23 → 0.64 |
+| OSSE F2 \| E2b | 1.77 → 4.01 → 1.59 | 2.60 → 2.93 → 1.07 | 0.27 → 2.34 → 1.45 | 0.86 → 1.10 → 0.45 |
+| OSE L1 \| E1b | 1.65 → 4.24 → 2.19 | 2.20 → 2.92 → 1.46 | 0.57 → 1.90 → 1.07 | 0.66 → 0.76 → 0.47 |
+| OSE L1 \| E2b | 1.59 → 4.70 → 2.19 | 2.65 → 3.13 → 1.32 | 1.13 → 4.37 → 2.24 | 0.77 → 1.65 → 0.64 |
+
+1. **Strong 4D-Var under model error puts the misfit into the slow IC, off the attractor.** |a5(0)| rises to 2–3 ×
+   x_b in the four bad-emulator problems and stays high at t = 40; the wrong slow state then forces the fast
+   subsystem (slow→fast at t = 40 up to 2 × x_b). With the perfect model or the good emulators, |a5| stays near x_b
+   (0.8–1.5) and slow→fast is at or below x_b.
+2. **Weak with Q_true moves that misfit into η**: |a5| back to the x_b level (or below at t = 40) and slow→fast
+   below x_b.
+3. **The fast imbalance |a6| comes from J itself**: strong raises it in every problem, perfect model included
+   (F1 | F1 0.13 → 1.81; F2 | F2 0.23 → 1.81). Weak lowers the model-error part (OSE F2 family 3.9–4.4 → 2.0–2.2) but
+   stays 2–10 × x_b.
+4. **Fast→slow transfer is small** (0.1–0.7 at t = 40) and similar for every row (weak coupling c = 0.15, scale
+   separation τ = 0.1). At t = 160 / 320 C2 is dominated by chaotic growth (std ≥ mean) and does not separate the
+   methods.
+
+### 10.3 Limitations
+
+- Q_true is an oracle (truth trajectory); the gain of a truth-free Q is not measured here.
+- CLV decomposition is linear theory; IC errors of 4–14 are not small against the attractor (~20), so a5 / a6 are a
+  linear diagnosis, to be compared between methods on the same cases rather than read as physical amplitudes.
+- 50 cases; C1 / C2 spreads are of the order of the means: the pattern is consistent over the four bad-emulator
+  problems, not significant for each alone. Weak costs 2.4–6 × the model runs of strong.
+
+### 10.4 Reproducibility
+
+`src/cl63_v5_weak_sweep.py` (`grid` -> tmp/lists/m10v5_wl320.txt, `run ... --grid`, `report_grid`; `coupled()`,
+`bases_at()`); records `tmp/results/m10v5/weak_l320/<truth>/`, table `tmp/results/m10v5/weak_l320_test.md`, t = 40
+bases `tmp/results/m10v5/bases/<truth>_test_t40.npz`; Slurm jobs 102941–102951 (11 nodes), logs `tmp/logs/m10v5/wl320/`.

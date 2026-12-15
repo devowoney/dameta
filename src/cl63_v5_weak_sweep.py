@@ -22,8 +22,13 @@ Metrics per case: IC error |x0_a - x_t(0)|, forecast RMSE (leads 1..500 after th
 (truth CLVs at t0, as cl63_v4_report.balance), eta RMS, model runs. Diverged = non-finite or |x0| > 1e3 OR forecast
 non-finite or |x| > 1e3 anywhere on the window + forecast trajectory (forecast check added 2026-12-14 after a
 weak L480 forecast blew up unflagged).
+Coupled consistency (L320 grid only; pilot 2026-12-14: the tendency / a6 metrics see the fast dynamics only):
+C1 = slow-stable |a5| and fast-stable |a6| parts of e(t) = M_est^t(x0_a) − x_t(t) on the truth CLVs at t = 0, 40;
+C2 = cross-component transfer: slow error from (fast_a, slow_t), fast error from (fast_t, slow_a), estimation model,
+against the estimation model from x_t(0), t = 40, 160, 320 (definitions of cl63_report.py group 4); strong records
+also hold the same metrics for x_b (no-DA row).
 
-Records: tmp/results/m10v5/weak_sweep/<cfg>/<truth>/<model>_<kind>[_q<q>].nc
+Records: pilot tmp/results/m10v5/weak_sweep/<cfg>/<truth>/<model>_<kind>[_q<q>].nc; grid (--grid) OUT_GRID/<truth>/
 
     python src/cl63_v5_weak_sweep.py lists [--n 10]       -> tmp/lists/m10v5_wsweep.txt        (pilot, truth F1)
     python src/cl63_v5_weak_sweep.py grid [--n 50]        -> tmp/lists/m10v5_wl320.txt         (22 problems, L320)
@@ -42,13 +47,16 @@ import torch
 import xarray as xr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dameta.coupled.da import ROOT, SEED, CostD, analysis_trajectory, build_step, run_fourdvar_d  # noqa: E402
-from dameta.coupled.phys import split3  # noqa: E402
+from dameta.coupled.cl63 import CL63Model, rollout_nograd  # noqa: E402
+from dameta.coupled.da import (ROOT, SEED, CostD, analysis_trajectory, build_step, run_fourdvar_d,  # noqa: E402
+                               truth_params)
+from dameta.coupled.phys import lyapunov_bases, split3  # noqa: E402
 from dameta.da.cost import CostConfig  # noqa: E402
 
 SPLIT, N_PILOT, N_GRID = "test", 10, 50
 DATA = {"L1": ROOT / "tmp/data_cl63v5", "F1": ROOT / "tmp/data_cl63v5_tF1", "F2": ROOT / "tmp/data_cl63v5_tF2"}
 OUT = ROOT / "tmp/results/m10v5/weak_sweep"
+OUT_GRID = ROOT / "tmp/results/m10v5/weak_l320"            # grid L320 records (with C1 / C2)
 MODELS = ["f1", "e1", "e1b"]
 Q_GRID = [0.3, 1, 3, 10, 30, 100]
 NOISE_SEED, T_GRID, LMAX, N_AFTER, BLOWUP = 2026, 10, 480, 500, 1e3
@@ -107,7 +115,60 @@ def q_true(cfg: str, truth: str, model: str, n: int):
     return tuple(float(v) for v in (eta ** 2).mean((0, 1))), float(eta.pow(2).mean().sqrt())
 
 
-def run(cfg, truth, model, kind, q, n):
+C1_TS, C2_TS = (0, 40), (40, 160, 320)
+C_KEYS = ([f"a{j}_{t}" for t in C1_TS for j in (5, 6)] + [f"a{j}sh_{t}" for t in C1_TS for j in (5, 6)]
+          + [f"{k}{t}" for t in C2_TS for k in ("f2s", "s2f")])
+
+
+def bases_at(truth: str, n: int, t: int):
+    """Truth-dynamics BLV / FLV [n, 6, 6] at x_t(t) (t = 0: the v5 cache; else computed as cl63_report.bases and
+    cached in tmp/results/m10v5/bases/<truth>_<split>_t<t>.npz, atomic write)."""
+    if t == 0:
+        z = np.load(ROOT / "tmp/results/m10v5/bases" / f"{truth}_{SPLIT}.npz")
+        return torch.tensor(z["blv"][:n]), torch.tensor(z["flv"][:n])
+    f = ROOT / "tmp/results/m10v5/bases" / f"{truth}_{SPLIT}_t{t}.npz"
+    if f.exists():
+        z = np.load(f)
+        if len(z["blv"]) >= n:
+            return torch.tensor(z["blv"][:n]), torch.tensor(z["flv"][:n])
+    ds = load_truth(truth, n)
+    past0 = torch.tensor(ds.x_true_past.values[:, ::-1].copy())             # time order, last = t0
+    fut = torch.tensor(ds.x_true.values)
+    blv, flv = lyapunov_bases(CL63Model(truth_params(ds)).step, torch.cat([past0, fut[:, 1:t + 1]], 1), fut[:, t:])
+    tmp = f.with_suffix(f".{np.random.randint(1 << 30)}.npz")
+    np.savez(tmp, blv=blv.numpy(), flv=flv.numpy())
+    tmp.replace(f)
+    return blv, flv
+
+
+@torch.no_grad()
+def coupled(truth: str, step, x0: torch.Tensor, xt: torch.Tensor) -> dict:
+    """Coupled consistency (cl63_report.py group 4, decisions.md 2026-12-08) of an IC x0 [n, 6]:
+    C1  e(t) = M_est^t(x0) − x_t(t) (IC only) split on the truth CLVs: |a5| slow-stable (CLV 5, −1.47 / TU),
+        |a6| fast-stable (CLV 6, −14.5 / TU) and their shares of |e(t)|, t in C1_TS;
+    C2  cross-component transfer: estimation model from (fast of x0, slow of x_t(0)) -> slow error, and from
+        (fast of x_t(0), slow of x0) -> fast error, against the estimation model from x_t(0), t in C2_TS."""
+    n = len(x0)
+    out = {}
+    traj = torch.nan_to_num(rollout_nograd(step, x0, max(C1_TS)), nan=1e6)
+    for t in C1_TS:
+        e = traj[:, t] - xt[:, t]
+        _, a5, a6 = split3(e, *bases_at(truth, n, t))
+        ne = e.norm(dim=1)
+        out[f"a5_{t}"], out[f"a6_{t}"] = a5.numpy(), a6.numpy()
+        out[f"a5sh_{t}"], out[f"a6sh_{t}"] = (a5 / ne).numpy(), (a6 / ne).numpy()
+    x_t0 = xt[:, 0]
+    T = max(C2_TS)
+    ref = rollout_nograd(step, x_t0, T)
+    tf = torch.nan_to_num(rollout_nograd(step, torch.cat([x0[:, :3], x_t0[:, 3:]], 1), T), nan=1e6)
+    ts = torch.nan_to_num(rollout_nograd(step, torch.cat([x_t0[:, :3], x0[:, 3:]], 1), T), nan=1e6)
+    for t in C2_TS:
+        out[f"f2s{t}"] = (tf[:, t, 3:] - ref[:, t, 3:]).norm(dim=1).numpy()
+        out[f"s2f{t}"] = (ts[:, t, :3] - ref[:, t, :3]).norm(dim=1).numpy()
+    return out
+
+
+def run(cfg, truth, model, kind, q, n, grid_run=False):
     weak = kind != "strong"
     assert not (kind == "qtrue" and (truth, model) in PERFECT), "Q_true = 0 for a perfect model"
     qv, eta_true_rms = (q_true(cfg, truth, model, n) if kind == "qtrue" else (None, np.nan))
@@ -130,12 +191,18 @@ def run(cfg, truth, model, kind, q, n):
     bad = (~np.isfinite(ic) | (x0.abs().max(1).values.numpy() > BLOWUP)
            | ~np.isfinite(fc) | (tmax > BLOWUP))
     tag = f"{model}_{kind}" + (f"_q{q:g}" if kind == "weak" else "")
-    d = OUT / cfg / truth
+    d = (OUT_GRID if grid_run else OUT / cfg) / truth
     d.mkdir(parents=True, exist_ok=True)
+    cpl = {}
+    if grid_run:                                                # coupled consistency C1 / C2 (pilot 2026-12-14)
+        x0c = torch.where(torch.tensor(bad)[:, None], cost.x0_b, x0)        # diverged -> first guess (as v4 report)
+        cpl = {k: ("case", v) for k, v in coupled(truth, step, x0c, xt).items()}
+        if kind == "strong":                                    # no-DA reference: the first guess, same metrics
+            cpl.update({f"{k}_xb": ("case", v) for k, v in coupled(truth, step, cost.x0_b, xt).items()})
     xr.Dataset({"ic": ("case", ic), "fc": ("case", fc), "a6_share": ("case", (a6.numpy() / ic)),
                 "eta_rms": ("case", eta), "J": ("case", t["J"].numpy()), "Jq": ("case", t["Jq"].numpy()),
                 "runs": ("case", r["n_grad_evals"].astype(float)), "diverged": ("case", bad),
-                "x0_a": (("case", "var"), x0.numpy())},
+                "x0_a": (("case", "var"), x0.numpy()), **cpl},
                attrs={"cfg": cfg, "truth": truth, "model": model, "kind": kind, "q": -1.0 if q is None else q,
                       "q_var": json.dumps(qv), "eta_true_rms": eta_true_rms, "wall_s": r["wall_s"],
                       **{k: str(v) for k, v in CFGS[cfg].items()}}).to_netcdf(d / f"{tag}.nc")
@@ -143,10 +210,10 @@ def run(cfg, truth, model, kind, q, n):
           f"eta {eta.mean():.3f} (true {eta_true_rms:.3f}) diverged {bad.sum()} wall {r['wall_s']:.0f}s")
 
 
-def _line(cfg, truth, m, kind, q, n, log):
+def _line(cfg, truth, m, kind, q, n, log, grid_run=False):
     tag = f"{cfg}_{truth}_{m}_{kind}" + (f"_q{q:g}" if q is not None else "")
     return (f"python src/cl63_v5_weak_sweep.py run {cfg} {m} {kind} {'' if q is None else q} --truth {truth} "
-            f"--n {n} > {log}/{tag}.log 2>&1")
+            f"--n {n}{' --grid' if grid_run else ''} > {log}/{tag}.log 2>&1")
 
 
 def write_list(lines, name, log):
@@ -170,8 +237,8 @@ def lists(n):
 
 def grid(n):
     log = "tmp/logs/m10v5/wl320"
-    lines = [_line("L320", t, m, "strong", None, n, log) for t, m in GRID_PAIRS]
-    lines += [_line("L320", t, m, "qtrue", None, n, log) for t, m in GRID_PAIRS if (t, m) not in PERFECT]
+    lines = [_line("L320", t, m, "strong", None, n, log, True) for t, m in GRID_PAIRS]
+    lines += [_line("L320", t, m, "qtrue", None, n, log, True) for t, m in GRID_PAIRS if (t, m) not in PERFECT]
     write_list(sorted(lines, key=lambda s: "strong" in s), "m10v5_wl320.txt", log)      # weak (slower) first
 
 
@@ -201,6 +268,22 @@ LEGEND = ("Cells mean ± std over cases (diverged left out, count d). IC = |x0_a
           "better than strong); runs = gradient evaluations per case.")
 
 
+C_COLS = [("a5_0", "|a5(0)| slow-st"), ("a6_0", "|a6(0)| fast-st"), ("a5sh_0", "a5 share (0)"),
+          ("a6sh_0", "a6 share (0)"), ("a5_40", "|a5(40)|"), ("a6_40", "|a6(40)|"),
+          ("f2s40", "fast→slow (40)"), ("f2s160", "fast→slow (160)"), ("f2s320", "fast→slow (320)"),
+          ("s2f40", "slow→fast (40)"), ("s2f160", "slow→fast (160)"), ("s2f320", "slow→fast (320)")]
+C_HEAD = ("| run | " + " | ".join(h for _, h in C_COLS) + " |\n|---|" + "---|" * len(C_COLS))
+C_LEGEND = ("C1: e(t) = M_est^t(x0) − x_t(t) (IC only) on the truth CLVs, |a5| slow-stable (CLV 5) and |a6| "
+            "fast-stable (CLV 6) parts and their shares of |e(t)|, t = 0, 40 steps. C2: slow error at t of the "
+            "estimation model run from (fast of x0, slow of x_t(0)) [fast→slow], fast error from (fast of x_t(0), "
+            "slow of x0) [slow→fast], both against the estimation model run from x_t(0); t = 40, 160, 320 steps. "
+            "Diverged analyses are replaced by x_b (as cl63_report). No-DA row = x_b.")
+
+
+def crow(name, r, sfx=""):
+    return f"| {name} | " + " | ".join(ms(r[k + sfx].values) for k, _ in C_COLS) + " |"
+
+
 def report():
     out = ["# Pilot sweep — weak vs strong 4D-Var (L-BFGS), one factor at a time, OSSE truth F1, test cases 0..9", "",
            "Source: src/cl63_v5_weak_sweep.py, records tmp/results/m10v5/weak_sweep/<cfg>/F1/. Baseline = v5 problem "
@@ -226,16 +309,22 @@ def report():
 
 def report_grid():
     out = ["# Grid L320 — strong vs weak (Q_true) 4D-Var (L-BFGS) on the 22 v5 problems, window 320 (test split)", "",
-           "Source: src/cl63_v5_weak_sweep.py grid, records tmp/results/m10v5/weak_sweep/L320/<truth>/. v5 problem "
-           "with window 320 (obs x, X every 40, B x 4, own-model first guess), shared obs-noise draw. " + LEGEND, ""]
+           "Source: src/cl63_v5_weak_sweep.py grid, records tmp/results/m10v5/weak_l320/<truth>/. v5 problem "
+           "with window 320 (obs x, X every 40, B x 4, own-model first guess), shared obs-noise draw. " + LEGEND
+           + " " + C_LEGEND, ""]
     for t, m in GRID_PAIRS:
-        d = OUT / "L320" / t
+        d = OUT_GRID / t
         if not (d / f"{m}_strong.nc").exists():
             continue
         st = xr.load_dataset(d / f"{m}_strong.nc")
+        wk = xr.load_dataset(d / f"{m}_qtrue.nc") if (d / f"{m}_qtrue.nc").exists() else None
         out += [f"## truth {t} | model {m.upper()}", "", HEAD, row("strong", st)]
-        if (d / f"{m}_qtrue.nc").exists():
-            out.append(row("weak Q_true", xr.load_dataset(d / f"{m}_qtrue.nc"), st))
+        if wk is not None:
+            out.append(row("weak Q_true", wk, st))
+        if "a5_0" in st:
+            out += ["", "Coupled consistency (C1, C2):", "", C_HEAD, crow("no DA (x_b)", st, "_xb"), crow("strong", st)]
+            if wk is not None:
+                out.append(crow("weak Q_true", wk))
         out.append("")
     (ROOT / "tmp/results/m10v5/weak_l320_test.md").write_text("\n".join(out) + "\n")
     print("\n".join(out))
@@ -247,6 +336,7 @@ if __name__ == "__main__":
     ap.add_argument("rest", nargs="*")
     ap.add_argument("--n", type=int, default=None)
     ap.add_argument("--truth", default="F1", choices=list(DATA))
+    ap.add_argument("--grid", action="store_true", help="grid L320 run: records in OUT_GRID, C1 / C2 metrics")
     a = ap.parse_args()
     if a.mode == "lists":
         lists(a.n or N_PILOT)
@@ -258,4 +348,4 @@ if __name__ == "__main__":
         report_grid()
     else:
         cfg, model, kind = a.rest[:3]
-        run(cfg, a.truth, model, kind, float(a.rest[3]) if kind == "weak" else None, a.n or N_PILOT)
+        run(cfg, a.truth, model, kind, float(a.rest[3]) if kind == "weak" else None, a.n or N_PILOT, a.grid)

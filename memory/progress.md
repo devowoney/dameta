@@ -272,3 +272,12 @@
   tmp/lists/m10v5_wl320.txt (22 lines, 50 cases) written, NOT RUN (pilot: one more point to modify first).
   Slurm cleanup: one-off wrappers / lists (timing smoke / node / calib, m10v4 smoke / regress, wsweep parts, check
   lists) moved to tmp/archive/slurm1214/.
+- 2026-12-14 C1 / C2 coupled consistency added to the L320 grid (pilot: "tendency anomaly only sees the fast dynamics;
+  apply C1 and C2"): coupled() / bases_at() in src/cl63_v5_weak_sweep.py (C1 |a5|, |a6| + shares at t = 0, 40 on the
+  truth CLVs, t = 40 bases cached tmp/results/m10v5/bases/<truth>_test_t40.npz; C2 fast→slow / slow→fast at 40, 160,
+  320; no-DA row from x_b); grid records moved to tmp/results/m10v5/weak_l320/ (--grid) after a smoke overwrote two
+  pilot L320 records (re-run, pilot table rows identical). Grid L320 RUN: jobs 102941-102951 (11 nodes), 22 / 22
+  records, 50 test cases, 3 diverged cases (OSE L1|F1 strong, L1|F2 strong + weak) -> tmp/results/m10v5/weak_l320_test.md.
+  No findings written.
+- 2026-12-15 Branch findings §10 (L320 grid, CLV / C1 / C2 definitions and results) and two decisions rows written
+  (pilot request). Git left to the pilot.
