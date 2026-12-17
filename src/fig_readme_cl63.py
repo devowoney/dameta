@@ -11,6 +11,7 @@ parts
     growth     ensemble error growth (200 windows x 10 members) + decorrelation time and model quality
                over the 3.2-TU window (markdown)                                                     -> cl63_error_growth.png
     scheme     strong vs weak 4D-Var (L-BFGS teacher records) on one OSSE truth-F1 test case        -> cl63_4dv_scheme.png
+    landscape  strong J of F1 / E1 / E1b on one plane through x_true, OSSE truth F1, one test case  -> cl63_4dv_landscape.png
     impact     IC error / forecast RMSE: no DA, strong, weak per (truth, model) pair (case CSVs)     -> cl63_4dv_impact.png
     tables     README tables from the grid-v6 case CSVs (mean ± std over the pooled test cases)
 Nothing is recomputed for the tables / impact / scheme metrics: they read tmp/results/m10v6 (records, cases/*.csv).
@@ -29,7 +30,7 @@ import torch
 import xarray as xr
 
 from dameta.coupled.cl63 import rollout_nograd
-from dameta.coupled.da import analysis_trajectory, build_step, setup
+from dameta.coupled.da import analysis_trajectory, build_step, run_fourdvar_d, setup, subset
 
 torch.set_default_dtype(torch.float64)
 
@@ -251,6 +252,97 @@ def scheme(a):
     (Path(a.tab) / "scheme.txt").write_text(f"case {case} dIC {dic[case]:.3f}\n")
 
 
+@torch.no_grad()
+def _j_batch(P, case, x0, chunk=4096):
+    out = []
+    for k in range(0, x0.shape[0], chunk):
+        xs = x0[k:k + chunk]
+        out.append(subset(P, [case] * xs.shape[0])(xs))
+    return torch.cat(out).numpy()
+
+
+def landscape(a):
+    """Strong-constraint J of F1 (perfect), E1 (good emulator), E1b (bad emulator) on ONE plane of the 6-D initial-state
+    space, OSSE truth F1, one test case. Plane through x_true(0), spanned by u = unit(x_a[F1] - x_t) and v = the part of
+    x_a[E1b] - x_t orthogonal to u (both analyses lie exactly in it; other points are projected, their off-plane
+    distance is printed). Analyses = L-BFGS teacher re-run on this case (checked against the stored records). Bottom: J of the three models along the segments x_t -> x_a[E1b] and
+    x_t -> x_a[F1]."""
+    root = Path(a.root)
+    ddir, rdir, emu = root / "tmp/data_cl63v6_tF1", root / "tmp/results/m10v6/F1", root / "tmp/emulators_cl63"
+    case, ms_ = a.case, ["f1", "e1", "e1b"]
+    P, res = {}, {}
+    for m in ms_:
+        P[m] = setup(m, "strong", "test", n=20, data_dir=ddir, step=build_step(m, emu_dir=emu))
+        r = run_fourdvar_d(subset(P[m], [case]), "lbfgs_wolfe", 1.0, max_iter=1000, tol=1e-6)
+        ref = xr.load_dataset(rdir / f"{m}_strong_teacher_test.nc").x0_a.values[case]
+        xa = r["control_final"][0]
+        print(m, "re-run vs record |dx_a| =", np.linalg.norm(xa - ref))
+        path = r["c_iter"][0]
+        keep = np.r_[True, np.any(np.diff(path, axis=0) != 0, axis=1)]
+        res[m] = {"xa": xa, "path": path[keep], "xb": P[m]["x0_b"][case].numpy()}
+    xt = P["f1"]["x_true"][case, 0].numpy()
+    u = res["f1"]["xa"] - xt
+    u /= np.linalg.norm(u)
+    v = res["e1b"]["xa"] - xt
+    v -= (v @ u) * u
+    v /= np.linalg.norm(v)
+    proj = lambda x: np.array([(x - xt) @ u, (x - xt) @ v])
+    off = lambda x: float(np.linalg.norm((x - xt) - ((x - xt) @ u) * u - ((x - xt) @ v) * v))
+    pts = np.array([proj(res[m][k]) for m in ms_ for k in ("xa", "xb")] + [[0, 0]])
+    lo, hi = pts.min(0), pts.max(0)
+    pad = 0.25 * (hi - lo).max()
+    n = a.n_grid
+    A = np.linspace(lo[0] - pad, hi[0] + pad, n)
+    Bv = np.linspace(lo[1] - pad, hi[1] + pad, n)
+    AA, BB = np.meshgrid(A, Bv)
+    X = torch.tensor(xt[None] + AA.reshape(-1, 1) * u[None] + BB.reshape(-1, 1) * v[None])
+    J = {m: np.log10(_j_batch(P[m], case, X)).reshape(n, n) for m in ms_}
+    lv = np.linspace(min(j.min() for j in J.values()), np.percentile(np.concatenate([j.ravel() for j in J.values()]), 98),
+                     25)
+    fig = plt.figure(figsize=(14, 8.6))
+    gs = fig.add_gridspec(2, 6, height_ratios=[1.15, 0.85], hspace=0.38, wspace=0.9)
+    title = {"f1": "F1 (perfect model)", "e1": "E1 (good emulator)", "e1b": "E1b (bad emulator)"}
+    for j, m in enumerate(ms_):
+        ax = fig.add_subplot(gs[0, 2 * j:2 * j + 2])
+        ax.grid(False)
+        cf = ax.contourf(AA, BB, J[m], levels=lv, cmap="Blues_r", extend="max")
+        ax.contour(AA, BB, J[m], levels=lv[::3], colors="white", linewidths=0.4, alpha=0.6)
+        xa = proj(res[m]["xa"])
+        ax.plot(*xa, "o", ms=9, mfc=WEAK, mec="white", mew=1.2,
+                label="L-BFGS analysis x_a" + (f" (projected, {off(res[m]['xa']):.1f} off-plane)" if off(res[m]["xa"]) > 0.01 else ""))
+        ax.plot(0, 0, "*", ms=15, mfc="#1f1f1f", mec="white", mew=1.0, label="truth x_true(0)")
+        jt = 10 ** J[m][np.argmin(np.abs(Bv)), np.argmin(np.abs(A))]
+        ja = float(subset(P[m], [case])(torch.tensor(res[m]["xa"])[None]))
+        ax.set_title(f"{title[m]}\nIC err {np.linalg.norm(res[m]['xa'] - xt):.2f};  J(x_true) {jt:.0f},  J(x_a) {ja:.0f}")
+        ax.set_xlabel("u: toward the F1 analysis")
+        if j == 0:
+            ax.set_ylabel("v: toward the E1b analysis (⊥ u)")
+        ax.set_aspect("equal")
+        print(m, "off-plane: x_b", round(off(res[m]["xb"]), 2), "x_a", round(off(res[m]["xa"]), 2))
+    cb = fig.colorbar(cf, ax=fig.axes, location="right", shrink=0.45, anchor=(0, 1), pad=0.02)
+    tk = [t for t in (5, 10, 20, 50, 100, 200, 500) if lv[0] <= np.log10(t) <= lv[-1]]
+    cb.set_ticks(np.log10(tk))
+    cb.set_ticklabels([str(t) for t in tk])
+    cb.set_label("J (strong), log scale")
+    for ax in fig.axes[:3]:
+        ax.legend(loc="upper right", fontsize=7, framealpha=0.9, frameon=True)
+    s = np.linspace(-0.4, 1.6, 401)
+    for k, tgt in enumerate(["e1b", "f1"]):
+        ax = fig.add_subplot(gs[1, 3 * k:3 * k + 3])
+        d = res[tgt]["xa"] - xt
+        Xs = torch.tensor(xt[None] + s[:, None] * d[None])
+        for m in ms_:
+            ax.semilogy(s, _j_batch(P[m], case, Xs), color=COLOR[m], lw=1.4, label=LABEL[m])
+        for x0, lab in [(0, "truth"), (1, f"{LABEL[tgt]} analysis")]:
+            ax.axvline(x0, color="#9c9c9c", lw=0.8, ls=":")
+            ax.text(x0, 1.0, lab, transform=ax.get_xaxis_transform(), ha="center", va="bottom", fontsize=8)
+        ax.set_xlabel(f"s along x_true(0) + s (x_a[{LABEL[tgt]}] − x_true(0)),  |x_a − x_true| = {np.linalg.norm(d):.2f}")
+        ax.set_ylabel("J (strong)")
+        if k == 0:
+            ax.legend(fontsize=8, loc="upper left")
+    save(fig, a.out, "cl63_4dv_landscape.png")
+
+
 # ---- tables from the case CSVs ----------------------------------------------------------------------------------------
 SETTINGS = [("OSSE perfect", [("F1", "f1"), ("F2", "f2")]),
             ("OSSE good emulator", [("F1", "e1"), ("F2", "e2")]),
@@ -373,7 +465,9 @@ def tables(a):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("part", choices=["attractor", "sameic", "twin", "growth", "scheme", "impact", "tables"])
+    ap.add_argument("part", choices=["attractor", "sameic", "twin", "growth", "scheme", "impact", "tables", "landscape"])
+    ap.add_argument("--case", type=int, default=11)
+    ap.add_argument("--n-grid", type=int, default=121)
     ap.add_argument("--root", required=True)
     ap.add_argument("--out", default="docs/figures")
     ap.add_argument("--tab", default="tmp/readme_cl63")
@@ -381,4 +475,4 @@ if __name__ == "__main__":
     a.out = Path(a.out)
     Path(a.tab).mkdir(parents=True, exist_ok=True)
     {"attractor": attractor, "sameic": same_ic, "twin": twin, "growth": growth, "scheme": scheme, "impact": impact,
-     "tables": tables}[a.part](a)
+     "tables": tables, "landscape": landscape}[a.part](a)

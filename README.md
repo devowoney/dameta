@@ -15,15 +15,19 @@ Earlier studies on the single L63 are listed in §5.
 
 ### 1.1 Coupled slow–fast L63 (truth L1)
 
-A fast L63 (x, y, z) coupled to a slow L63 (X, Y, Z) (Peña & Kalnay 2004 type, symmetric form):
+A fast L63 $(x, y, z)$ coupled to a slow L63 $(X, Y, Z)$ (Peña & Kalnay 2004 type, symmetric form):
 
-```
-fast   dx/dt = σ (y − x)            − c S X          slow   dX/dt = τ σ (Y − X)              − c x
-       dy/dt = ρ x − y − x z        + c S Y                 dY/dt = τ ρ X − τ Y − τ S X Z    + c y
-       dz/dt = x y − β z            + c_z Z                 dZ/dt = τ S X Y − τ β Z          − c_z z
+```math
+\begin{aligned}
+\dot x &= \sigma (y - x) - c\,S X,          &\qquad \dot X &= \tau \sigma (Y - X) - c\,x,\\
+\dot y &= \rho x - y - x z + c\,S Y,        &       \dot Y &= \tau \rho X - \tau Y - \tau S X Z + c\,y,\\
+\dot z &= x y - \beta z + c_z Z,            &       \dot Z &= \tau S X Y - \tau \beta Z - c_z z .
+\end{aligned}
 ```
 
-σ = 10, ρ = 28, β = 8/3, time-scale ratio τ = 0.1, amplitude ratio S = 1, coupling c = c_z = 0.15 (weak);
+Left: fast subsystem; right: slow subsystem. The coupling terms carry $c$ and $c_z$.
+
+$\sigma = 10$, $\rho = 28$, $\beta = 8/3$, time-scale ratio $\tau = 0.1$, amplitude ratio $S = 1$, coupling $c = c_z = 0.15$ (weak);
 RK4, Δt = 0.01, float64. State (x, y, z, X, Y, Z); fast = first three, slow = last three.
 
 | model | Lyapunov spectrum (TU⁻¹) | e-folding time of the ACF, x / X (TU) | ACF z / Z (TU) |
@@ -39,37 +43,28 @@ are used by the C1 metric (§3).
 ### 1.2 The model rectangle
 
 ```
-            F1 ──(emulator approximation)──▶ E1 (good), E1b (bad)      L1 = truth of the OSE
-            │  (physical misspecification)
-            F2 ──(emulator approximation)──▶ E2 (good), E2b (bad)
+            L1 = truth of the OSE
+             │  (physical misspecification)
+            F1 ──(emulator approximation)──▶ E1 (good) ──▶ E1b (bad)
+             │  (physical misspecification)
+            F2 ──(emulator approximation)──▶ E2 (good) ──▶ E2b (bad)
 ```
 
-| model | definition |
-|---|---|
-| **L1** | coupled L63 above |
-| **F1** | L1 with (σ, ρ, β) × (1 + ε d), d = (1, 1, 1)/√3, ε = 3 % → (10.17, 28.48, 2.713), in both subsystems; τ, S, c, c_z unchanged |
-| **F2** | same direction, ε = 18 % → (11.04, 30.91, 2.944) |
-| **E1 / E2** (good) | MLP tendency (1 hidden layer × 24, SiLU) + RK4, 10 training trajectories of the teacher F1 / F2, 10 000 training steps (`f1_n10w24d1s10000`, `f2_n10w24d1s10000`) |
-| **E1b / E2b** (bad) | same network and data, 3 000 training steps (`f1_n10w24d1s3000`, `f2_n10w24d1s3000`) |
+| model | definition | m vs L1 | w vs L1 |
+|---|---|---|---|
+| **L1** | truth: coupled L63 above | 0 | 0 |
+| **F1** | L1 with σ, ρ, β biased by **+1.7 %** (10.17, 28.48, 2.713) | 0.072 | 1.31 ± 0.85 |
+| **F2** | L1 with σ, ρ, β biased by **+10.4 %** (11.04, 30.91, 2.944) | 0.453 | 3.28 ± 0.65 |
+| **E1** | good emulator of F1 | 0.103 | 1.63 ± 0.86 |
+| **E2** | good emulator of F2 | 0.465 | 3.41 ± 0.70 |
+| **E1b** | bad emulator of F1 | 0.176 | 3.18 ± 1.04 |
+| **E2b** | bad emulator of F2 | 0.497 | 4.65 ± 1.05 |
 
-Registry: `src/configs/cl63_models.yaml`; emulator picks: `tmp/emulators_cl63/selected.json` (screen of 42
-candidates, rule: good emulator vs its teacher ≈ F1 vs L1 over 20 steps; bad ≈ 3 × good, attractor kept). Against the
-teacher over 20 steps (m, / σ_o, validation cases of the screen): E1 0.072, E2 0.090, E1b 0.182, E2b 0.239 (F1 vs L1 0.083).
-
-**Distance to the truth L1 over the assimilation window** (200 test cases, from the true state x_true(0)):
-
-| model | m vs L1 | m fast / slow | w vs L1 (3.2 TU) | w fast / slow | valid time (TU, median) |
-|---|---|---|---|---|---|
-| F1 | 0.072 | 0.101 / 0.013 | 1.31 ± 0.85 | 1.82 / 0.21 | 1.29 |
-| F2 | 0.453 | 0.632 / 0.076 | 3.28 ± 0.65 | 4.39 / 1.20 | 0.24 |
-| E1 | 0.103 | 0.128 / 0.054 | 1.63 ± 0.86 | 2.17 / 0.53 | 1.05 |
-| E2 | 0.465 | 0.643 / 0.091 | 3.41 ± 0.70 | 4.50 / 1.28 | 0.24 |
-| E1b | 0.176 | 0.176 / 0.151 | 3.18 ± 1.04 | 2.84 / 3.05 | 0.60 |
-| E2b | 0.497 | 0.655 / 0.195 | 4.65 ± 1.05 | 4.47 / 4.20 | 0.22 |
-
-m = RMS error over the 6 variables accumulated over 20 steps; w = over the 3.2-TU window (mean ± std over cases);
-both / σ_o (σ_o = 2); fast / slow = (x, y, z) / (X, Y, Z). Valid time = first time the 6-variable RMS error exceeds
-σ_o (median). Source: `src/fig_readme_cl63.py growth`.
+m / w = RMS error over the 6 variables against L1, from the true state, accumulated over 20 steps (m) or the 3.2-TU
+window (w, mean ± std), / σ_o (σ_o = 2); 200 test cases. Bias = (σ, ρ, β) × (1 + ε d), d = (1, 1, 1)/√3, ε = 3 % / 18 %,
+the same in both subsystems (τ, S, c, c_z unchanged). Emulators: MLP tendency (1 hidden layer × 24, SiLU) + RK4,
+trained on 10 trajectories of the teacher, 10 000 steps (good) or 3 000 steps (bad). Registry
+`src/configs/cl63_models.yaml`, picks `tmp/emulators_cl63/selected.json`.
 
 ### 1.3 Butterflies
 
@@ -117,14 +112,25 @@ control. T_dec = first lead with ρ_s < 0.5, in TU after t₀ (horizon 11.6 TU; 
 Window L = 320 steps (3.2 TU); observations of **x and X** (the first variable of each subsystem) every 40 steps,
 9 times (t = 0, 40, …, 320); R = σ_o² I, σ_o² = 4.
 
-**Strong constraint** (control x₀ ∈ ℝ⁶):
+**Strong constraint** (control $x_0 \in \mathbb{R}^6$):
 
-```
-J(x₀) = ½ (x₀ − x_b)ᵀ B⁻¹ (x₀ − x_b) + ½ Σ_{i=0..8} (y_i − H M_{0→t_i}(x₀))ᵀ R⁻¹ (y_i − H M_{0→t_i}(x₀))
+```math
+J(x_0) = \tfrac12 (x_0 - x_b)^\top B^{-1} (x_0 - x_b)
+       + \tfrac12 \sum_{i=0}^{8} \big(y_i - H\,\mathcal{M}_{0 \to t_i}(x_0)\big)^\top R^{-1} \big(y_i - H\,\mathcal{M}_{0 \to t_i}(x_0)\big),
+\qquad t_i = 40\,i .
 ```
 
-**Weak constraint** (control (x₀, η₁ … η₈) ∈ ℝ⁵⁴): x(t_i) = M^{40}(x(t_{i−1})) + η_i, with the extra term
-J_q = ½ Σ_{i=1..8} η_iᵀ Q⁻¹ η_i.
+**Weak constraint** (control $(x_0, \eta_1, \dots, \eta_8) \in \mathbb{R}^{54}$), model error added at each
+observation time:
+
+```math
+x(t_i) = \mathcal{M}^{40}\big(x(t_{i-1})\big) + \eta_i, \qquad
+J(x_0, \eta) = \tfrac12 \lVert x_0 - x_b \rVert^2_{B^{-1}}
+              + \tfrac12 \sum_{i=0}^{8} \lVert y_i - H\,x(t_i) \rVert^2_{R^{-1}}
+              + \tfrac12 \sum_{i=1}^{8} \lVert \eta_i \rVert^2_{Q^{-1}} .
+```
+
+$H$ selects $x$ and $X$; $R = \sigma_o^2 I$, $\sigma_o^2 = 4$.
 
 | item | setting |
 |---|---|
@@ -190,6 +196,26 @@ RMSE and model runs are defined in §3).
   with Q_true brings it back to about the first guess or below (5.46, 12.2) in five of them. The exception is OSE
   L1 | F2: weak 12.0 vs no DA 10.7. In every pair the strong forecast RMSE is below the no-DA forecast.
 - Weak costs 2.2–4.3 × the model runs of strong.
+
+### 2.4 Model error changes the landscape of J
+
+Strong-constraint J on one plane of the 6-D initial-state space. OSSE truth F1, test case 11 (the case of §2.2). The
+plane passes through x_true(0) and is spanned by the directions to the F1 (perfect model) and E1b (bad emulator)
+L-BFGS analyses, so both lie exactly in it; the E1 analysis is projected (1.3 off-plane). Every panel shares the plane
+and the colour scale. Each J uses its own first guess, B and model, and the same observations. Top: J of F1, E1, E1b
+with the truth (★) and the model's analysis (●). Bottom: J of the three models along the segments truth → E1b analysis
+(left) and truth → F1 analysis (right).
+
+![J landscape under model error](docs/figures/cl63_4dv_landscape.png)
+
+- With F1 and E1, the deep valley of J passes through the truth: J(x_true) = 10 and 12.
+- With E1b the valley moves away from the truth: E1b's J is 63 at x_true and 18 at its analysis, 7.4 away. The left
+  profile shows the minima of F1 / E1 next to the truth (s ≈ 0–0.2) and the E1b minimum near its analysis (s ≈ 0.8–1).
+- The 3.2-TU window makes J rugged with several valleys. On this case the perfect-model L-BFGS run also stops in a
+  secondary valley (J(x_a) = 52 > J(x_true) = 10, IC error 2.32), so not every distance between analysis and truth
+  is caused by model error.
+
+One case only. The L-BFGS analyses were re-run for this case and match the stored records within 0.03.
 
 ## 3. Metrics and results
 
@@ -487,7 +513,7 @@ incl. `q_true_seed42.json`); learners and teacher `src/cl63_v4.py` (lists from `
 `python src/cl63_v4_report.py` (→ `tmp/results/m10v6/m10v6_tables_{test,train}.md`, `cases/`).
 README figures and tables: `PYTHONPATH=src python src/fig_readme_cl63.py <part> --root <worktree with tmp/data_cl63v6*,
 tmp/emulators_cl63, tmp/results/m10v6> --out docs/figures --tab <dir>`, part ∈ {attractor, sameic, twin, growth,
-scheme, impact, tables}.
+scheme, impact, landscape, tables}.
 
 ## License
 
