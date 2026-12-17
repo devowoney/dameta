@@ -50,7 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dameta.coupled.cl63 import CL63Model, rollout_nograd  # noqa: E402
 from dameta.coupled.da import (ROOT, SEED, CostD, analysis_trajectory, build_step, run_fourdvar_d,  # noqa: E402
                                truth_params)
-from dameta.coupled.phys import lyapunov_bases, split3  # noqa: E402
+from dameta.coupled.phys import C1_TS, coupled_consistency, lyapunov_bases, split3  # noqa: E402
 from dameta.da.cost import CostConfig  # noqa: E402
 
 SPLIT, N_PILOT, N_GRID = "test", 10, 50
@@ -115,11 +115,6 @@ def q_true(cfg: str, truth: str, model: str, n: int):
     return tuple(float(v) for v in (eta ** 2).mean((0, 1))), float(eta.pow(2).mean().sqrt())
 
 
-C1_TS, C2_TS = (0, 40), (40, 160, 320)
-C_KEYS = ([f"a{j}_{t}" for t in C1_TS for j in (5, 6)] + [f"a{j}sh_{t}" for t in C1_TS for j in (5, 6)]
-          + [f"{k}{t}" for t in C2_TS for k in ("f2s", "s2f")])
-
-
 def bases_at(truth: str, n: int, t: int):
     """Truth-dynamics BLV / FLV [n, 6, 6] at x_t(t) (t = 0: the v5 cache; else computed as cl63_report.bases and
     cached in tmp/results/m10v5/bases/<truth>_<split>_t<t>.npz, atomic write)."""
@@ -141,31 +136,9 @@ def bases_at(truth: str, n: int, t: int):
     return blv, flv
 
 
-@torch.no_grad()
 def coupled(truth: str, step, x0: torch.Tensor, xt: torch.Tensor) -> dict:
-    """Coupled consistency (cl63_report.py group 4, decisions.md 2026-12-08) of an IC x0 [n, 6]:
-    C1  e(t) = M_est^t(x0) − x_t(t) (IC only) split on the truth CLVs: |a5| slow-stable (CLV 5, −1.47 / TU),
-        |a6| fast-stable (CLV 6, −14.5 / TU) and their shares of |e(t)|, t in C1_TS;
-    C2  cross-component transfer: estimation model from (fast of x0, slow of x_t(0)) -> slow error, and from
-        (fast of x_t(0), slow of x0) -> fast error, against the estimation model from x_t(0), t in C2_TS."""
-    n = len(x0)
-    out = {}
-    traj = torch.nan_to_num(rollout_nograd(step, x0, max(C1_TS)), nan=1e6)
-    for t in C1_TS:
-        e = traj[:, t] - xt[:, t]
-        _, a5, a6 = split3(e, *bases_at(truth, n, t))
-        ne = e.norm(dim=1)
-        out[f"a5_{t}"], out[f"a6_{t}"] = a5.numpy(), a6.numpy()
-        out[f"a5sh_{t}"], out[f"a6sh_{t}"] = (a5 / ne).numpy(), (a6 / ne).numpy()
-    x_t0 = xt[:, 0]
-    T = max(C2_TS)
-    ref = rollout_nograd(step, x_t0, T)
-    tf = torch.nan_to_num(rollout_nograd(step, torch.cat([x0[:, :3], x_t0[:, 3:]], 1), T), nan=1e6)
-    ts = torch.nan_to_num(rollout_nograd(step, torch.cat([x_t0[:, :3], x0[:, 3:]], 1), T), nan=1e6)
-    for t in C2_TS:
-        out[f"f2s{t}"] = (tf[:, t, 3:] - ref[:, t, 3:]).norm(dim=1).numpy()
-        out[f"s2f{t}"] = (ts[:, t, :3] - ref[:, t, :3]).norm(dim=1).numpy()
-    return out
+    """Coupled consistency C1 / C2 of an IC x0 [n, 6] (phys.coupled_consistency, truth CLVs at t in C1_TS)."""
+    return coupled_consistency(step, x0, xt, {t: bases_at(truth, len(x0), t) for t in C1_TS})
 
 
 def run(cfg, truth, model, kind, q, n, grid_run=False):

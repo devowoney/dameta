@@ -97,3 +97,41 @@
   and floor (x_true). Watchdog 97834 (tmp/scripts/campaign/m10v5_metrics1211.sh): 12 + 22 tasks done, no Traceback; old
   CSV columns bit-identical to the backup tmp/results/m10v5/cases_pre1211/ (66 files); previous tables kept as
   m10v5_tables_{test,train}_pre1211.md. No findings written.
+- 2026-12-15 GRID V6 (pilot: new assimilation setting + metrics; 20 cases per cell; 200 train / 50 val; Q_true; full v5
+  learner set). Code: coupled/da.py GRID v6 dirs + diagonal Q_true in setup (q_true_seed42.json); cl63_gen_data.py v6
+  (v5 truth / bg / B, window 320, obs extended to t = 320, Q_true from 200 train cases); cl63_v4.py Budget v6 (200 / 50 /
+  20); phys.coupled_consistency (C1 / C2, shared with cl63_v5_weak_sweep.coupled); cl63_v4_report.py v6 C1 / C2 columns
+  + Table 4; m10v4_lists.py v6 (data v6, all learners in cells, lrtune 50 val, classic 20 test); learned_gradient /
+  meta_b_direct exact J / grad with diag Q. Launcher tmp/scripts/campaign/m10v6_campaign.sh (data -> smoke -> pairs ->
+  lrtune -> lr5 -> classic -> cells -> report -> tables), watchdog job 103303 on 208 (12 workers).
+  2026-12-15: data v6 OK (9 obs times, Q_true for the 10 model-error pairs, eta RMS 0.52 F1|E1 .. 4.24 L1|E2b); smoke
+  pairs / cells passed (no traceback); report check job 103357 on the smoke records: 20 learners + 2 refs x 20 cases,
+  C1 / C2 columns complete, tables render. Full campaign running (pairs stage onward).
+- 2026-12-15 16:47 v6 campaign (103303) STOPPED at pairs: 21 / 22 done; pairs_L1_f2_weak cancelled 3 x by the 90-min
+  no-log stuck rule (still computing: 200 L320 weak L-BFGS cases, no log until the end; L1|E2 weak took ~1.8 h). Fix:
+  stuck limit pairs 400 min, cells 300 min (launcher); task reset to ready (backup state.json.bak1615); watchdog
+  resubmitted as 104165 (17:24), task on job 104169 (212). No cells run yet, no tables.
+- 2026-12-15 23:50 v6 NIGHT RUN (pilot: "all runs finish tonight, 12 jobs"): serial watchdog 104165 cancelled (pairs
+  21 / 22 done; L1|F2 weak pairs still running in job 104169: train 200 cases took 5.5 h). New launcher
+  tmp/scripts/campaign/m10v6_night.sh, watchdog 104382: stage night = 440 cells + 308 GD / Adam lrtune in one list
+  (tmp/scripts/campaign/m10v6_night_list.py -> tmp/lists/m10v6_night.json; slow cells first; the 6 L1|F2-weak pair
+  learners SI-* / DH-* wait for the pairs log 'val:' line), 11 jobs x 8 tasks (+ the pairs job = 12), stuck 300 min;
+  then lr5 pick -> classic (44) -> report (22) -> tables. State tmp/logs/m10v6/campaign/night/.
+- 2026-12-16 00:18 night watchdog restarted as 104403 with 16 tasks per job, 5 GB per task (measured peak ~2.3 GB / task:
+  job of 8 LG-L 18 GB; DH 4.9 GB / 8): m10_campaign.py gained --mem-per-task (default 12, other launchers unchanged;
+  backup m10_campaign.py.bak1216); night state backup state.json.bak0018. Critical path = DH cells (DH-xkgo ~10 min /
+  batch, 2 batches x 10 epochs ≈ 3.5-4 h; DH-xkgm first batch 22 min ≈ 7 h -> ~07:00).
+- 2026-12-16 01:50 night stage 528 / 748 done (lrtune 308 done, no traceback, no retry); pairs L1|F2 weak done 00:26.
+  Watchdog restarted as 104462 with 12 jobs (pairs job gone) and the 6 held L1|F2-weak pair cells moved to the head of
+  the queue (DH-xkgm ~7 h would otherwise start after 86 ST cells); state backup state.json.bak0150. Expected last cell
+  ~08:30-09:00 (L1|F2 weak DH-xkgm, started 01:50).
+- 2026-12-16 10:45 night stage 716 / 748 (no failure / retry); only 3 DH-xkgo cells still training (F1|F1 strong,
+  L1|F2 strong, L1|F2 weak): late epochs ~1 h each (vs ~20 min early), training ends ~11:00 / 11:40 / 12:30, inference
+  ~5 min -> night stage ~12:40, then classic + report + tables (~13:30). Preview tables job 104682 (208; 104529 never ran:
+  206 draining): cases_preview/ + m10v6_tables_test_preview.md.
+- 2026-12-16 12:53 GRID V6 CAMPAIGN DONE (watchdog 104462): night 748 / 748 (440 cells + 308 lrtune), classic 44 / 44,
+  report 22 / 22; no traceback, no retry, no diverged / blown flag in the tables, 0 'running'. Tables
+  tmp/results/m10v6/m10v6_tables_{test,train}.md (Tables 1, 2, 2b, 3, 4 per setting; 20 cases per problem, 40 pooled);
+  GD / Adam step picks tmp/results/m10v6/lrtune.md; digest src/cl63_v6_digest.py -> tmp/results/m10v6/m10v6_digest_test.md
+  (per setting: selected rollout, DH-xkgo, DH-xkgm, LG-L, teacher, x_b; IC, fcst, ‖a5‖ / ‖a6‖ t0, slow→fast 40, runs).
+  Preview tables (10:46) kept as *_preview.md. No findings written; git left to the pilot.

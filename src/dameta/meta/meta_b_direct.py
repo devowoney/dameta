@@ -208,7 +208,7 @@ def grad_innov(cost: FourDVarCost, control: torch.Tensor) -> tuple:
     innov = (traj[:, cost.t_obs] - cost.y) * cost.mask
     j = cost.jb(x0) + 0.5 * (innov ** 2).sum((-1, -2)) / cost.cfg.sigma_o2
     if cost.weak:
-        j = j + 0.5 * (eta ** 2).sum((-1, -2)) / cost.cfg.sigma_q ** 2
+        j = j + cost.jq(eta)                                  # sigma_q^2 I or diag(q_var)
     (g,) = torch.autograd.grad(j.sum(), c)
     cost.n_grad_evals += 1
     return j.detach(), g.detach(), innov.detach()

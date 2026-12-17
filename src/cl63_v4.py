@@ -29,6 +29,8 @@ and the first 200 train cases. Input standardisation = train first-guess statist
 Records tmp/results/m10v4/<truth>/<model>_<constraint>_<learner>_<split>.nc; checkpoints tmp/meta/m10v4/<truth>/.
 Grid v5 (env M10_GRID=v5, pilot 2026-12-09): data GRID_DIRS["v5"] (obs x, X; per-model first guess and B; q re-tuned),
 UR loss J(c^K) / J(c^0) per case; outputs tmp/results/m10v5/, tmp/meta/m10v5/.
+Grid v6 (env M10_GRID=v6, pilot 2026-12-15): v5 with window 320 and weak Q = oracle diagonal Q_true (coupled.da);
+train 200 / val 50 (teacher pairs too), every split scored on 20 cases; outputs tmp/results/m10v6/, tmp/meta/m10v6/.
 """
 
 import argparse
@@ -61,6 +63,8 @@ SURROGATE = {"f1": "e1", "e1": "e1", "e1b": "e1", "f2": "e2", "e2": "e2", "e2b":
 LOSS = {"SR": "state", "ST": "state_traj", "SI": "teacher_iter", "UR": "raw" if GRID == "v4" else "raw_rel"}   # v5: UR J(c^K)/J(c^0)
 MEM = 10                                                  # DH-xkgm: own L-BFGS (s, y) pairs (M9 UO-E)
 N_TRAIN, N_VAL, N_EVAL, MAX_ITER, TOL = None, 200, 200, 1000, 1e-6
+if GRID == "v6":                                           # grid v6 (pilot 2026-12-15): 20 cases per cell,
+    N_TRAIN, N_VAL, N_EVAL = 200, 50, 20                     # reduced meta train / val sets
 
 
 class Budget:

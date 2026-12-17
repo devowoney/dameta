@@ -75,7 +75,7 @@ def forward_run(cost: FourDVarCost, c: torch.Tensor) -> dict:
     innov = (x_obs - cost.y) * cost.mask
     d = innov / cost.cfg.sigma_o2 ** 0.5
     jo = 0.5 * (d ** 2).sum((-1, -2))
-    jq = 0.5 * (eta ** 2).sum((-1, -2)) / cost.cfg.sigma_q ** 2 if cost.weak else torch.zeros_like(jo)
+    jq = cost.jq(eta) if cost.weak else torch.zeros_like(jo)       # sigma_q^2 I or diag(q_var)
     m = cost.mask.expand(c.shape[0], -1, -1)
     return {"J": cost.jb(x0) + jo + jq, "obs": torch.cat([d.flatten(1), m.flatten(1)], 1), "x_obs": x_obs,
             "r": innov / cost.cfg.sigma_o2}
@@ -94,7 +94,8 @@ def analytic_grad(cost: FourDVarCost, c: torch.Tensor) -> torch.Tensor:
     gb = torch.einsum("nij,nj->ni", cost.b_inv, dx) if cost.b_inv is not None else dx / cost.cfg.sigma_b ** 2
     if not cost.weak:
         return gb
-    return torch.cat([gb, (rest[0] / cost.cfg.sigma_q ** 2).flatten(1)], 1)
+    q = cost.cfg.sigma_q ** 2 if cost.cfg.q_var is None else torch.as_tensor(cost.cfg.q_var, dtype=dx.dtype)
+    return torch.cat([gb, (rest[0] / q).flatten(1)], 1)
 
 
 def jo_grad(cost: FourDVarCost, c: torch.Tensor) -> torch.Tensor:

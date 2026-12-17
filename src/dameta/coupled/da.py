@@ -35,10 +35,14 @@ DATA_DIR = ROOT / "tmp/data_cl63"
 # Grid (env M10_GRID, default v4). v5 (pilot 2026-12-09): obs of x and X only; first guess = forecast of the problem's
 # OWN estimation model (cl63_<split>_seed42_bg_<model>.nc); static B per model (static_B_seed42_bg_<model>.json);
 # q re-tuned. Data: src/cl63_gen_data.py v5 <TRUTH>.
+# v6 (pilot 2026-12-15): v5 problem with window 320 (obs x, X every 40, 9 times); weak Q = oracle Q_true = diag variance
+# of the true model error per obs interval (q_true_seed42.json, train cases). Data: src/cl63_gen_data.py v6 <TRUTH>.
 GRID = os.environ.get("M10_GRID", "v4")
 GRID_DIRS = {"v4": {"L1": DATA_DIR, "F1": ROOT / "tmp/data_cl63_tF1", "F2": ROOT / "tmp/data_cl63_tF2"},
              "v5": {"L1": ROOT / "tmp/data_cl63v5", "F1": ROOT / "tmp/data_cl63v5_tF1",
-                    "F2": ROOT / "tmp/data_cl63v5_tF2"}}
+                    "F2": ROOT / "tmp/data_cl63v5_tF2"},
+             "v6": {"L1": ROOT / "tmp/data_cl63v6", "F1": ROOT / "tmp/data_cl63v6_tF1",
+                    "F2": ROOT / "tmp/data_cl63v6_tF2"}}
 TRUTH_DIRS = GRID_DIRS[GRID]
 EMU_DIR = ROOT / "tmp/emulators_cl63"
 SEED = 42
@@ -101,7 +105,7 @@ def load_split(split: str, n: Optional[int] = None, data_dir: Path = DATA_DIR) -
 
 def setup(model: str, constraint: str, split: str, n: Optional[int] = None, b_infl: float = 4.0, q: Optional[float] = None,
           data_dir: Path = DATA_DIR, step=None) -> dict:
-    """Problem of `model` on `split`. q: weak-constraint Q variance (None = chi2 file)."""
+    """Problem of `model` on `split`. q: weak-constraint Q variance (None = q_true file (v6, diagonal) or chi2 file)."""
     torch.set_default_dtype(torch.float64)
     ds = load_split(split, n, data_dir)
     bg = Path(data_dir) / f"cl63_{split}_seed{SEED}_bg_{model}.nc"             # grid v5: per-model first guess
@@ -115,10 +119,15 @@ def setup(model: str, constraint: str, split: str, n: Optional[int] = None, b_in
     nc = ds.sizes["ic"]
     b_inv = torch.linalg.inv(b).expand(nc, NX, NX).clone()
     weak = constraint == "weak"
-    if weak and q is None:
+    q_var = None
+    qt = Path(data_dir) / f"q_true_seed{SEED}.json"                          # grid v6: oracle diagonal Q_true
+    if weak and q is None and qt.exists():
+        q_var = tuple(float(v) for v in json.loads(qt.read_text())[model]["q_var"])
+        q = float(np.mean(q_var))                     # sigma_q^2 = mean variance: eta scaling / sampling only
+    elif weak and q is None:
         q = float(json.loads((Path(data_dir) / f"q_chi2_seed{SEED}.json").read_text())[model]["q"])
     ccfg = CostConfig(window=int(ds.attrs["window"]), obs_every=int(ds.attrs["obs_every"]),
-                      sigma_o2=float(ds.attrs["sigma_o2"]), sigma_q=float(np.sqrt(q)) if weak else 0.1)
+                      sigma_o2=float(ds.attrs["sigma_o2"]), sigma_q=float(np.sqrt(q)) if weak else 0.1, q_var=q_var)
     step = step or build_step(model)
     y = torch.tensor(ds.y_obs.values)
     mask = torch.tensor(ds.obs_mask.values)

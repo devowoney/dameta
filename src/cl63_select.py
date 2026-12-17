@@ -126,7 +126,8 @@ def pick_lr5():
     sys.path.insert(0, str(ROOT / "src" / "scripts"))
     from m10v4_lists import OPT_GRID, PROBLEMS, RES as RES5
     res = ROOT / RES5
-    md = ["# M10 grid v5 GD / Adam step size (100 val cases, 1000 iterations): median final J [non-finite]", ""]
+    from m10v4_lists import N_LRTUNE
+    md = [f"# M10 grid {GRID} GD / Adam step size ({N_LRTUNE} val cases, 1000 iterations): median final J [non-finite]", ""]
     picks = {t: {meth: {} for meth in OPT_GRID} for t in TRUTH_DIRS}
     for meth, grid in OPT_GRID.items():
         md += [f"## {meth}", "", "| problem | " + " | ".join(f"{v:g}" for v in grid) + " | pick |",

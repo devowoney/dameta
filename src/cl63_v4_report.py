@@ -59,16 +59,22 @@ sys.path.insert(0, str(ROOT / "src/scripts"))
 
 from dameta.coupled.cl63 import CL63Model  # noqa: E402
 from dameta.coupled.da import GRID, TRUTH_DIRS, analysis_trajectory, setup, truth_params  # noqa: E402
-from dameta.coupled.phys import Cloud, energy_terms, ftle, lyapunov_bases, shock, split3, tendency_terms  # noqa: E402
+from dameta.coupled.phys import (C1_TS, C_KEYS, Cloud, coupled_consistency, energy_terms, ftle,  # noqa: E402
+                                 lyapunov_bases, shock, split3, tendency_terms)
 from m10v4_lists import INPUTS, LEARNERS, MEMORY, PROBLEMS, ST  # noqa: E402
 
 RES = ROOT / os.environ.get("M10V4_RES", f"tmp/results/m10{GRID}")      # smoke: tmp/results/m10v4_smoke; M10_GRID=v5
 GRID_NOTE = {"v4": "", "v5": " Grid v5: obs of x and X only (5 times, R = 4); first guess = forecast of the problem's own "
              "estimation model; static B per model (virtual full train obs); q re-tuned; UR loss J(c^K) / J(c^0) per "
-             "case."}[GRID]
+             "case.",
+             "v6": " Grid v6: v5 problem (obs x, X; own-model first guess; static B per model; UR J / J(c^0)) with a 320-step "
+             "window (obs every 40, 9 times); weak Q = oracle diagonal Q_true (true model error per obs interval, 200 train "
+             "cases); meta learners trained on 200 train / 50 val cases; 20 cases per cell. Table 4 = coupled consistency "
+             "C1 / C2 (findings §10)."}[GRID]
 CASES = RES / os.environ.get("M10_CASES", "cases")        # preview while cells run: M10_CASES=cases_preview
 TABLE_SFX = os.environ.get("M10_TABLE_SFX", "")             # preview: _preview (tables file name)
-BLOWUP, F_LEADS, N_EVAL = 1e3, 500, 200
+BLOWUP, F_LEADS, N_EVAL = 1e3, 500, 20 if GRID == "v6" else 200
+CPL = GRID == "v6"                                          # C1 / C2 columns (grid v6)
 TEACHER = "teacher"
 STRATS = {"SR": "reconstruction error ‖x₀ᴷ − x₀ᵗʳᵘᵉ‖²",
           "ST": "truth trajectory error Σ_{t ∈ {0} ∪ t_obs} ‖x^K(t) − x^true(t)‖²", "SI": "teacher imitation Σₖ ‖Δₖ − Δₖ_T‖² / ‖Δₖ_T‖²",
@@ -92,7 +98,8 @@ SETTINGS = [("OSSE", "perfect model", [("F1", "f1"), ("F2", "f2")], ("strong",),
              "good emulators E1, E2 vs the L1 truth (approximation + teacher misspecification)"),
             ("OSE", "model approximation — bad emulators (E1b, E2b)", [("L1", "e1b"), ("L1", "e2b")],
              ("strong", "weak"), "bad emulators E1b, E2b vs the L1 truth")]
-COLS = ("ic", "fc", "a6", "a6_share", "rf_fast", "rf_slow", "dE_fast", "cos_fast", "dftle", "cost", "runs")
+COLS = ("ic", "fc", "a6", "a6_share", "rf_fast", "rf_slow", "dE_fast", "cos_fast", "dftle", "cost", "runs") + (
+    tuple(C_KEYS) if CPL else ())
 REFS = {"x_b": "no DA (x_b)", "x_true": "floor (x_true)"}           # reference pseudo-learners of the case CSVs
 CLOUDS = ROOT / "tmp/results/m10/clouds"
 
@@ -134,15 +141,17 @@ def phys_q(x, p, step):
     return {"E_f": energy_terms(u, p)["E_f"].numpy(), "f_fast": (own + cpl)[:, :3].numpy(), "ftle": lam.numpy()}
 
 
-def truth_bases(truth, split, ds, p):
-    """BLV / FLV [n, 6, 6] at x_t(0) in the TRUTH dynamics (cached per truth / split)."""
-    f = RES / "bases" / f"{truth}_{split}.npz"
+def truth_bases(truth, split, ds, p, t=0):
+    """BLV / FLV [n, 6, 6] at x_t(t) in the TRUTH dynamics (cached per truth / split / t; t > 0: QR along the past +
+    t steps, backward along the rest, as cl63_v5_weak_sweep.bases_at)."""
+    f = RES / "bases" / (f"{truth}_{split}.npz" if t == 0 else f"{truth}_{split}_t{t}.npz")
     if f.exists():
         z = np.load(f)
         if len(z["blv"]) == ds.sizes["ic"]:
             return torch.tensor(z["blv"]), torch.tensor(z["flv"])
     past = torch.tensor(ds.x_true_past.values[:, ::-1].copy())             # time order, last = t0
-    blv, flv = lyapunov_bases(CL63Model(p).step, past, torch.tensor(ds.x_true.values))
+    fut = torch.tensor(ds.x_true.values)
+    blv, flv = lyapunov_bases(CL63Model(p).step, torch.cat([past, fut[:, 1:t + 1]], 1), fut[:, t:])
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(f".{os.getpid()}.npz")
     np.savez(tmp, blv=blv.numpy(), flv=flv.numpy())
@@ -182,6 +191,14 @@ def cases(truth, model, con, splits=("test", "sel", "train")):
         sd = {k: float(np.std(Qt[k])) for k in ("E_f", "ftle")}
         jstar = T.J_iter.values[:, -1]
         bas = truth_bases(truth, split, ds0, p)
+        cbas = {t: truth_bases(truth, split, ds0, p, t) for t in C1_TS} if CPL else None
+        xtt = torch.tensor(xt)
+
+        def cpl(x0, ok):                                    # C1 / C2 (grid v6); diverged: NaN
+            if not CPL:
+                return {}
+            c = coupled_consistency(step, torch.tensor(x0), xtt, cbas)
+            return {k: np.where(ok, v, np.nan) for k, v in c.items()}
         cl = Cloud(np.load(CLOUDS / f"{model}.npy"))
         nc = len(xt)
         rows = []
@@ -202,7 +219,8 @@ def cases(truth, model, con, splits=("test", "sel", "train")):
                 **balance(x0, xt[:, 0], bas, step, cl),
                 "dE_fast": np.abs(Qa["E_f"] - Qt["E_f"]) / sd["E_f"],
                 "cos_fast": (fa * ft).sum(1) / (np.linalg.norm(fa, axis=1) * np.linalg.norm(ft, axis=1) + 1e-300),
-                "dftle": np.abs(Qa["ftle"] - Qt["ftle"]) / sd["ftle"], "cost": nan, "runs": nan}))
+                "dftle": np.abs(Qa["ftle"] - Qt["ftle"]) / sd["ftle"], "cost": nan, "runs": nan,
+                **cpl(x0, np.ones(nc, bool))}))
         for lr in LEARNERS + ST + MEMORY:
             f = rec_path(truth, model, con, lr, split)
             if not f.exists():
@@ -231,7 +249,8 @@ def cases(truth, model, con, splits=("test", "sel", "train")):
                 "dE_fast": np.where(ok, np.abs(Qa["E_f"] - Qt["E_f"]) / sd["E_f"], nan),
                 "cos_fast": np.where(ok, cosf, nan),
                 "dftle": np.where(ok, np.abs(Qa["ftle"] - Qt["ftle"]) / sd["ftle"], nan),
-                "cost": np.where(ok, cost_t, nan), "runs": runs(ds)}))
+                "cost": np.where(ok, cost_t, nan), "runs": runs(ds),
+                **cpl(np.where(ok[:, None], x0, P["x0_b"].numpy()), ok)}))
         out = pd.concat(rows)
         out.insert(0, "split", split)
         out.insert(0, "constraint", con)
@@ -267,13 +286,15 @@ def cell_fmt(g: pd.DataFrame) -> dict:
             "a6": ms(g.a6), "a6_share": ms(g.a6_share), "rf_fast": ms(g.rf_fast), "rf_slow": ms(g.rf_slow),
             "dE_fast": ms(g.dE_fast), "cos_fast": ms(g.cos_fast), "dftle": ms(g.dftle),
             "cost": "·" if ref else "not reached [0.00]" if c.size == 0 else f"{np.median(c):.3g} {unit} [{frac:.2f}]",
-            "runs": "·" if r.size == 0 else f"{r.mean():.3g}"}
+            "runs": "·" if r.size == 0 else f"{r.mean():.3g}", **{k: ms(g[k]) for k in C_KEYS if k in g}}
 
 
 PHYS = [("a6", "‖a6‖ (t=0)"), ("a6_share", "a6 share"), ("rf_fast", "r_f fast"), ("rf_slow", "r_f slow")]
 T1_COLS = [("ic", "IC"), ("fc", "fcst")] + PHYS + [("cost", "cost")]
 T2_COLS = [("ic", "IC"), ("fc", "fcst RMSE")] + PHYS + [("runs", "model runs / case")]
 T2B_COLS = [("ic", "IC"), ("dE_fast", "ΔE fast"), ("cos_fast", "cos fast"), ("dftle", "ΔFTLE")]
+T4_COLS = ([(f"a{j}_{t}", f"‖a{j}‖ (t={t})") for j in (5, 6) for t in C1_TS]           # grid v6: C1 / C2
+           + [(f"{k}{t}", f"{lab} ({t})") for t in (40, 160, 320) for k, lab in (("s2f", "slow→fast"), ("f2s", "fast→slow"))])
 
 
 def fmt_all(df) -> dict:
@@ -352,7 +373,7 @@ def table2(df, roll, flagged, cols=T2_COLS) -> list:
 
 def tables(split="test"):
     lines = [f"# M10 grid {GRID} — coupled L63, M9 tables ({split} split"
-             f"{', first 200 train cases' if split == 'train' else ''})",
+             f"{f', first {N_EVAL} train cases' if split == 'train' else ''})",
              "", "Source: src/cl63_v4_report.py (definitions in its docstring); learners src/cl63_v4.py. Cells: mean ± std "
              "over the pooled cases (cost: median [fraction reached]). Inputs -x (x) | -xk (x, k) | -xkg (x, k, ∇J) | "
              "-xkgo (x, k, ∇J, yᵒᵇˢ); SR / SI / UR = rollout trained on reconstruction error / teacher imitation / J; "
@@ -380,7 +401,10 @@ def tables(split="test"):
                       "", "**Table 2b — truth-referenced physics (grid v4 / v5 columns)**", ""] + table2(
                           df, roll, flagged, T2B_COLS) + [
                       "", "**Table 3 — Delta-H memory: -xkgo vs -xkgm (+ 10 own L-BFGS (s, y) pairs, L-BFGS base direction)**",
-                      ""] + table3(df) + [""]
+                      ""] + table3(df) + [""] + ([
+                      "**Table 4 — coupled consistency (C1: ‖a5‖ slow-stable / ‖a6‖ fast-stable CLV part of e(t) = "
+                      "M_est^t(x₀) − x_t(t); C2: cross-subsystem transfer of the IC error, estimation model)**", ""]
+                      + table2(df, roll, flagged, T4_COLS) + [""] if CPL else [])
             appendix += [f"### {title}", "", f"teacher runs / case on sel: {t_runs:.3g}", "",
                          "| rollout cell | median fcst RMSE (sel) | runs / case (sel) | eligible | selected |",
                          "|---|---|---|---|---|"]

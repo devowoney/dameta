@@ -579,3 +579,89 @@ Perfect model (strong only): F1 | F1 3.32, F2 | F2 4.00. Forecast RMSE changes b
 `src/cl63_v5_weak_sweep.py` (`grid` -> tmp/lists/m10v5_wl320.txt, `run ... --grid`, `report_grid`; `coupled()`,
 `bases_at()`); records `tmp/results/m10v5/weak_l320/<truth>/`, table `tmp/results/m10v5/weak_l320_test.md`, t = 40
 bases `tmp/results/m10v5/bases/<truth>_test_t40.npz`; Slurm jobs 102941–102951 (11 nodes), logs `tmp/logs/m10v5/wl320/`.
+
+## 11. Grid v6: window 320, oracle Q_true, coupled consistency C1 / C2 [2026-12-17]
+
+### 11.1 Method (decisions.md 2026-12-15)
+
+The 22 v5 problems with the new assimilation setting: **window 320** (3.2 TU; obs of x, X every 40 steps, 9 times;
+R = 4 I, static B per model × 4, own-model first guess, UR loss J / J(c⁰)), strong for every (truth, model) pair and
+weak with the **oracle diagonal Q_true** (variance of the true model error per obs interval, first 200 train cases)
+for the 10 pairs with model error. Full v5 learner set: rollouts SR / ST / SI / UR × 4 inputs, Delta-H-xkgo,
+Delta-H-xkgm, LG-S-local, the L-BFGS teacher (+ GD / Adam, figures only). **Meta learners and teacher pairs trained on
+200 train / 50 val cases; every cell scored on 20 test cases** (40 when two problems are pooled). New Table 4: C1
+(‖a5‖ slow-stable, ‖a6‖ fast-stable CLV part of e(t) = M_est^t(x₀) − x_t(t), t = 0, 40) and C2 (cross-subsystem
+transfer, t = 40, 160, 320). 748 + 44 + 22 tasks, no failure, no diverged / blown-up case.
+
+### 11.2 Results (test split; means, std in the tables)
+
+| setting | L-BFGS IC / fcst | best other IC (method) | no DA IC / fcst | teacher ‖a5‖ / ‖a6‖ t0 (no DA) | teacher slow→fast 40 (no DA) |
+|---|---|---|---|---|---|
+| OSSE perfect, strong | **3.11** / **6.04** | 4.18 (DH-xkgm) | 6.16 / 8.95 | 0.77 / 1.31 (0.78 / 0.17) | 0.10 (0.20) |
+| OSSE good emu, strong | **3.98** / **7.23** | 5.06 (SI-xkgo) | 5.54 / 9.73 | 1.04 / 1.42 (0.91 / 0.22) | 0.21 (0.20) |
+| OSSE good emu, weak | **4.09** / **7.10** | 5.06 (DH-xkgm) | 5.54 / 9.73 | 1.10 / 1.37 | 0.20 |
+| OSSE bad emu, strong | 10.7 / **12.6** | **6.31** (SI-xkg) | 6.24 / 13.2 | 3.92 / 3.02 (1.78 / 0.23) | 1.23 (0.91) |
+| OSSE bad emu, weak | 6.01 / **12.2** | **5.52** (LG-S-local) | 6.24 / 13.2 | 1.84 / 1.55 | 0.79 |
+| OSE F1, strong | **4.04** / **7.17** | 4.69 (LG-S-local) | 5.10 / 7.93 | 1.06 / 1.37 (1.07 / 0.22) | 0.13 (0.26) |
+| OSE F1, weak | **3.75** / **7.28** | 4.79 (LG-S-local) | 5.10 / 7.93 | 0.98 / 1.22 | 0.13 |
+| OSE F2, strong | 13.6 / 9.61 | **11.0** (ST-xk; DH-xkgm fcst 9.02) | 10.7 / 10.3 | 2.03 / 4.94 (1.03 / 1.05) | 0.30 (0.32) |
+| OSE F2, weak | 12.0 / **8.88** | **10.6** (LG-S-local) | 10.7 / 10.3 | 1.63 / 3.08 | 0.19 |
+| OSE good emus, strong | 9.75 / **8.43** | **8.18** (LG-S-local) | 8.72 / 9.80 | 2.24 / 2.91 (1.29 / 0.88) | 0.41 (0.32) |
+| OSE good emus, weak | **7.81** / **8.20** | 8.30 (LG-S-local) | 8.72 / 9.80 | 1.46 / 2.15 | 0.37 |
+| OSE bad emus, strong | 13.1 / **12.7** | **10.7** (ST-xkg) | 10.5 / 13.9 | 4.81 / 3.59 (1.65 / 1.34) | 1.09 (0.85) |
+| OSE bad emus, weak | **9.27** / **11.7** | 9.65 (LG-S-local) | 10.5 / 13.9 | 3.08 / 2.67 | 0.60 |
+
+Model runs per case: L-BFGS 50–707; rollouts 20 (0 for the -x / -xk inputs, no gradient); LG-S-local 31–74 (forward
+runs only, a different cost unit); Delta-H-xkgm 63–549; Delta-H-xkgo 700–1000.
+
+### 11.3 Summary (pilot statements, revised against the tables, 2026-12-17)
+
+1. **L-BFGS gives the best forecast almost everywhere and the best IC only when model error is small.** Best (or
+   tied) forecast RMSE in 12 / 13 settings (exception OSE F2 strong: Delta-H-xkgm 9.02 vs 9.61); best IC with the
+   perfect model, the good OSSE emulator, OSE F1 and OSE good emulators weak. With large model error and the strong
+   constraint its IC is the worst of all methods and above no DA (OSSE bad 10.7 vs 6.24; OSE F2 13.6 vs 10.7; OSE bad
+   13.1 vs 10.5; OSE good emulators 9.75 vs 8.72).
+2. **L-BFGS creates a fast imbalance in every setting and, under model error with the strong constraint, puts the misfit
+   into the slow IC, which then forces the fast subsystem.**
+   - ‖a6‖ t0 (fast imbalance): largest for the teacher in every setting, perfect model included (1.2–4.9 vs no DA
+     0.17–1.34), not removed by the weak constraint: J does not constrain the fast-stable direction (decisions.md
+     2026-12-15, C1 interpretation).
+   - ‖a5‖ t0 (slow aliasing): at the no-DA level with the perfect model (0.77 vs 0.78), 2–3 × no DA under model error
+     with the strong constraint (OSSE bad 3.92 vs 1.78; OSE bad 4.81 vs 1.65), reduced by weak Q_true (1.84; 3.08).
+   - **Reading of slow→fast forcing (C2)**: the fast error at t created ONLY by the slow IC error, carried through the
+     coupling (estimation model from (true fast, analysed slow) minus from the true state). It scales with the whole
+     slow IC error, so it is not a balance measure: below no DA when the analysis improves the slow state (perfect
+     model 0.10 vs 0.20); above no DA when the slow IC carries aliased model error (OSSE bad strong 1.23 vs 0.91, OSE
+     bad strong 1.09 vs 0.85, OSE good emulators strong 0.41 vs 0.32); weak Q_true brings it back to or below no DA
+     (0.79, 0.60). It is the dynamical consequence of a5, read at t = 40; at t = 160 / 320 chaotic growth dominates.
+3. **Under large model error the strong-constraint J minimum degrades the IC; the forecast gain remains and weak 4D-Var
+   with a good Q recovers the IC.** Forecast: teacher still best (OSSE bad 12.6 vs no DA 13.2; OSE bad 12.7 vs 13.9).
+   Weak Q_true: OSE bad emulators IC 9.27 (best of the setting), OSSE bad 6.01 (< no DA 6.24). The degradation belongs to
+   the strong-constraint J minimum, not to L-BFGS: any solver that reaches it inherits it.
+4. **Meta learners are 3–35 × cheaper, but mostly because they stay close to the first guess.** Rollouts (20 runs)
+   leave the IC near no DA (perfect model 5.81 vs no DA 6.16 vs teacher 3.11) and forecast worse than the teacher
+   everywhere; their low ‖a6‖ and their better IC than the teacher under large model error come from staying near
+   x_b, where doing nothing is equally good (under-correction, not consistency). Delta-H-xkgo is not cheaper (700–1000
+   runs). Delta-H-xkgm is cheaper than the teacher in OSE F2 strong (84 vs 213), OSE F2 weak (69 vs 707) and OSE good
+   emulators weak (130 vs 306) at similar or better IC but mostly worse forecast; LG-S-local is cheap and competitive
+   on OSSE bad weak (IC 5.52 best, fcst 12.7 vs 12.2). In v6 no meta learner reaches L-BFGS accuracy at lower cost
+   (M9 objective) except Delta-H-xkgm / LG-S-local in a few settings.
+
+### 11.4 Limitations
+
+- **20 cases per problem** (pilot choice, below the ≥ 50 rule): std ≈ mean (e.g. OSE bad IC 13.1 ± 7.55); differences
+  below ~1 IC unit are within noise in the OSE settings. Robust: the teacher's ‖a6‖ everywhere, the strong-constraint IC
+  degradation under large model error, the teacher's forecast lead, rollouts staying near x_b.
+- **200 training cases**: may cause the rollouts' under-correction; v6 cannot separate this from the window / Q change
+  (needs a training-size ablation).
+- Q_true is an oracle; LG-S-local runs count forward runs only; C1 is linear CLV theory on IC errors of 4–14 (compare
+  methods on the same cases); the floor row has ‖a5‖, ‖a6‖ ≠ 0 at t = 40 by definition (estimation model from x_true).
+
+### 11.5 Reproducibility
+
+Env `M10_GRID=v6`. Data `src/cl63_gen_data.py v6` -> tmp/data_cl63v6{,_tF1,_tF2} (q_true_seed42.json); learners
+`src/cl63_v4.py` (Budget v6 200 / 50 / 20); report `src/cl63_v4_report.py` (C1 / C2, Table 4; shared
+`dameta.coupled.phys.coupled_consistency`); digest `src/cl63_v6_digest.py`. Launchers tmp/scripts/campaign/
+m10v6_campaign.sh (data, smoke, pairs) + m10v6_night.sh (cells + lrtune in one stage, 16 tasks per job; list
+m10v6_night_list.py); watchdog jobs 103303 / 104165 / 104382 / 104403 / 104462. Tables tmp/results/m10v6/
+m10v6_tables_{test,train}.md, digest m10v6_digest_test.md, GD / Adam picks lrtune.md; logs tmp/logs/m10v6/.

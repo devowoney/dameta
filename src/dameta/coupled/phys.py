@@ -158,3 +158,35 @@ def shock(step, x0: np.ndarray, cl: Cloud, dt: float = 0.01):
     fn = fn.numpy()
     return {"rf_fast": np.linalg.norm(df[:, :3], axis=1) / np.linalg.norm(fn[:, :3], axis=1),
             "rf_slow": np.linalg.norm(df[:, 3:], axis=1) / np.linalg.norm(fn[:, 3:], axis=1)}
+
+
+C1_TS, C2_TS = (0, 40), (40, 160, 320)
+C_KEYS = ([f"a{j}_{t}" for t in C1_TS for j in (5, 6)] + [f"a{j}sh_{t}" for t in C1_TS for j in (5, 6)]
+          + [f"{k}{t}" for t in C2_TS for k in ("f2s", "s2f")])
+
+
+@torch.no_grad()
+def coupled_consistency(step, x0: torch.Tensor, xt: torch.Tensor, bases: dict) -> dict:
+    """Coupled consistency (decisions.md 2026-12-08 / 2026-12-14) of ICs x0 [n, 6]; xt [n, >= 321, 6] truth
+    trajectory; bases {t: (blv, flv)} = truth-dynamics BLV / FLV at x_t(t) for t in C1_TS.
+    C1  e(t) = M_est^t(x0) - x_t(t) (IC only) split on the truth CLVs: |a5| slow-stable (CLV 5), |a6| fast-stable
+        (CLV 6) and their shares of |e(t)|, t in C1_TS;
+    C2  cross-component transfer: estimation model from (fast of x0, slow of x_t(0)) -> slow error [f2s], and from
+        (fast of x_t(0), slow of x0) -> fast error [s2f], against the estimation model from x_t(0), t in C2_TS."""
+    out = {}
+    traj = torch.nan_to_num(rollout_nograd(step, x0, max(C1_TS)), nan=1e6)
+    for t in C1_TS:
+        e = traj[:, t] - xt[:, t]
+        _, a5, a6 = split3(e, *bases[t])
+        ne = e.norm(dim=1)
+        out[f"a5_{t}"], out[f"a6_{t}"] = a5.numpy(), a6.numpy()
+        out[f"a5sh_{t}"], out[f"a6sh_{t}"] = (a5 / ne).numpy(), (a6 / ne).numpy()
+    x_t0 = xt[:, 0]
+    T = max(C2_TS)
+    ref = rollout_nograd(step, x_t0, T)
+    tf = torch.nan_to_num(rollout_nograd(step, torch.cat([x0[:, :3], x_t0[:, 3:]], 1), T), nan=1e6)
+    ts = torch.nan_to_num(rollout_nograd(step, torch.cat([x_t0[:, :3], x0[:, 3:]], 1), T), nan=1e6)
+    for t in C2_TS:
+        out[f"f2s{t}"] = (tf[:, t, 3:] - ref[:, t, 3:]).norm(dim=1).numpy()
+        out[f"s2f{t}"] = (ts[:, t, :3] - ref[:, t, :3]).norm(dim=1).numpy()
+    return out

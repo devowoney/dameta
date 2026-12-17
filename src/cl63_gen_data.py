@@ -9,6 +9,8 @@ M10 data on the coupled slow-fast L63 (branch m10-coupled-l63; memory/branches/m
                                           # SPLITS comma list (default all: train, val, test, sel)
     python src/cl63_gen_data.py v5 [TRUTH]    # grid v5 (2026-12-09): obs x, X only; per-model first guess + B
                                           # -> tmp/data_cl63v5{,_tF1,_tF2}/ (data_v5)
+    python src/cl63_gen_data.py v6 [TRUTH]    # grid v6 (2026-12-15): v5 data, window 320, oracle Q_true per model
+                                          # -> tmp/data_cl63v6{,_tF1,_tF2}/ (data_v6)
 
 Data (truth L1, float64, one file per split, cl63_<split>_seed42.nc):
     x_true (ic, t, var)       t = 0 .. L + F (L = 160 window, F = 1000 forecast)
@@ -135,6 +137,65 @@ def data_v5(truth: str = "L1"):
                 print(f"{truth} {m} static B diag", np.round(np.diag(b), 3).tolist())
 
 
+V6_WINDOW, V6_N_Q = 320, 200        # grid v6 window; Q_true from the first 200 train cases (= the v6 meta train set)
+
+
+@torch.no_grad()
+def data_v6(truth: str = "L1"):
+    """Grid v6 data (pilot 2026-12-15) from the grid v5 files, into GRID_DIRS["v6"][truth]:
+    cl63_<split>_seed42.nc          v5 truth (x_true to t = 1160 = 320 + 840 forecast steps), window 320, obs of x, X at
+                                    t = 0, 40, .., 320 (9 times): y_obs at t <= 160 = the v5 values (bit-identical), t = 200
+                                    .. 320 = x_true + N(0, 4 I) from a new generator per split (SeedSequence([42, 6, split]))
+    cl63_<split>_seed42_bg_<m>.nc   copied from v5 (first guess at t0 does not depend on the window)
+    static_B_seed42_bg_<m>.json     copied from v5
+    q_true_seed42.json              {m: {"q_var": [6], "eta_rms"}} for every model with model error: oracle diagonal Q =
+                                    mean over cases and intervals of eta_true^2, eta_true,i = x_t(t_i) - M_m^40(x_t(t_{i-1})),
+                                    i = 1 .. 8, first V6_N_Q TRAIN cases (as cl63_v5_weak_sweep.q_true; L320 grid used the
+                                    test cases themselves)"""
+    import shutil
+    from dameta.coupled.da import GRID_DIRS, build_step
+    torch.set_default_dtype(torch.float64)
+    src, dst = GRID_DIRS["v5"][truth], GRID_DIRS["v6"][truth]
+    dst.mkdir(parents=True, exist_ok=True)
+    t_obs = np.arange(0, V6_WINDOW + 1, OBS_EVERY)
+    for split in N_IC:
+        v5 = xr.load_dataset(src / f"cl63_{split}_seed{SEED}.nc")
+        xt = v5.x_true.values
+        assert xt.shape[1] >= V6_WINDOW + 500 + 1, "forecast too short for the v6 window"
+        rng = np.random.default_rng(np.random.SeedSequence([SEED, 6, list(N_IC).index(split)]))
+        new = t_obs[t_obs > WINDOW]
+        y = np.concatenate([v5.y_obs.values, xt[:, new] + np.sqrt(SIGMA_O2) * rng.standard_normal(
+            (len(xt), len(new), NX))], 1)
+        mask = np.repeat(np.isin(VARS, V5_OBS)[None], len(t_obs), 0)
+        ds = v5.drop_vars(["y_obs", "obs_mask", "t_obs"]).assign_coords(t_obs=t_obs)
+        ds["y_obs"] = (("ic", "t_obs", "var"), y)
+        ds["obs_mask"] = (("t_obs", "var"), mask)
+        ds.attrs.update({"grid": "v6", "window": V6_WINDOW, "forecast": int(xt.shape[1] - 1 - V6_WINDOW)})
+        assert np.array_equal(ds.y_obs.values[:, :len(v5.t_obs)], v5.y_obs.values)
+        ds.to_netcdf(dst / f"cl63_{split}_seed{SEED}.nc")
+        for f in src.glob(f"cl63_{split}_seed{SEED}_bg_*.nc"):
+            shutil.copy2(f, dst / f.name)
+        print(f"{truth} {split}: window {V6_WINDOW}, t_obs {t_obs.tolist()}")
+    for f in src.glob(f"static_B_seed{SEED}_bg_*.json"):
+        shutil.copy2(f, dst / f.name)
+    xt = torch.tensor(xr.load_dataset(dst / f"cl63_train_seed{SEED}.nc").x_true.values[:V6_N_Q])
+    qt = {}
+    for m in V5_MODELS[truth]:
+        if m == truth.lower():                              # perfect model: eta_true = 0, no weak problem
+            continue
+        step, eta = build_step(m), []
+        for t in t_obs[1:]:
+            u = xt[:, t - OBS_EVERY]
+            for _ in range(OBS_EVERY):
+                u = step(u)
+            eta.append(xt[:, t] - u)
+        eta = torch.stack(eta, 1)
+        qt[m] = {"q_var": eta.pow(2).mean((0, 1)).tolist(), "eta_rms": float(eta.pow(2).mean().sqrt()),
+                 "rule": f"diag mean eta_true^2 per obs interval ({OBS_EVERY} steps), first {V6_N_Q} train cases"}
+        print(f"{truth} {m}: Q_true diag", np.round(qt[m]["q_var"], 4).tolist(), f"eta RMS {qt[m]['eta_rms']:.3f}")
+    (dst / f"q_true_seed{SEED}.json").write_text(json.dumps(qt, indent=1))
+
+
 def data(truth: str = "L1", splits=None):
     data_dir = TRUTH_DIRS[truth]
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -225,5 +286,7 @@ if __name__ == "__main__":
         data(sys.argv[2] if len(sys.argv) > 2 else "L1", sys.argv[3].split(",") if len(sys.argv) > 3 else None)
     elif sys.argv[1] == "v5":
         data_v5(sys.argv[2] if len(sys.argv) > 2 else "L1")
+    elif sys.argv[1] == "v6":
+        data_v6(sys.argv[2] if len(sys.argv) > 2 else "L1")
     else:
         check()
